@@ -60,3 +60,9 @@ open "dist/Restart ATFWork Dev.app"
 - Store.swift 管理会话、草稿、并发任务和历史。历史与命令输出以明文保存在 `~/Library/Application Support/ATFWork/chats.json`，请注意其中可能有敏感内容。每条命令最多展示和保存前 32000 个字符。
 - Codex.swift 通过 codex app-server 的标准输入输出进行 JSON-RPC 通信。使用 thread/start 或 thread/resume 后调用 turn/start，保持 workspace-write 沙箱与 on-request 审批策略。两种模式分别设置 approvalsReviewer 为 user 或 auto_review。
 - Tests/ATFWorkTests 使用临时脚本模拟服务，覆盖并发、续聊、审批和模型设置，无需模型额度。
+
+## 自动发布
+
+推送到 `main` 后，GitHub Actions 会更新 [main 预发布版](https://github.com/athurg/atfwork/releases/tag/main-latest)，将保留标签 `main-latest` 移到本次提交并替换 `ATFWork.zip`。请勿手动使用这个标签。推送其他新标签时，会为该标签单独创建 Release，保留已有版本。
+
+压缩包包含 Apple Silicon 版 `ATFWork.app`，沿用本地构建脚本的临时签名，未经 Apple 公证。

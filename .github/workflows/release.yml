@@ -1,0 +1,57 @@
+name: Release ATFWork
+
+on:
+  push:
+    branches: [main]
+    tags: ['**']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: ${{ !github.event.deleted && github.ref != 'refs/tags/main-latest' }}
+    runs-on: macos-15
+    concurrency:
+      group: release-${{ github.ref_type == 'branch' && 'main' || github.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build and package signed app
+        run: |
+          ./build.sh
+          ditto -c -k --keepParent dist/ATFWork.app ATFWork.zip
+
+      - name: Publish tagged release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" ATFWork.zip --verify-tag \
+            --title "ATFWork $GITHUB_REF_NAME" --notes "Commit: $GITHUB_SHA"
+
+      - name: Update main prerelease
+        if: github.ref_type == 'branch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A queued build or rerun must not roll back the current preview.
+          head_sha=$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)
+          if [[ "$head_sha" != "$GITHUB_SHA" ]]; then
+            echo "Skipping superseded commit $GITHUB_SHA"
+            exit 0
+          fi
+
+          tag=main-latest
+          notes="Commit: $GITHUB_SHA"
+          if gh release view "$tag" >/dev/null; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$tag" \
+              -f sha="$GITHUB_SHA" -F force=true
+            gh release upload "$tag" ATFWork.zip --clobber
+            gh release edit "$tag" --notes "$notes" --prerelease
+          else
+            gh release create "$tag" ATFWork.zip --target "$GITHUB_SHA" \
+              --title "ATFWork main" --notes "$notes" --prerelease
+          fi
