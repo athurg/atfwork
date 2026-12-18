@@ -9,7 +9,7 @@ esac
 ./swift-local build -c release -debug-info-format none
 bin=$(./swift-local build -c release -debug-info-format none --show-bin-path)
 revision=$(git rev-parse HEAD 2>/dev/null || true)
-version=1.1.0
+version=1.1.1
 if [[ "${GITHUB_REF_TYPE:-}" == tag && "${GITHUB_REF_NAME:-}" =~ '^v?[0-9]+[.][0-9]+[.][0-9]+$' ]]; then
     version=${GITHUB_REF_NAME#v}
 fi

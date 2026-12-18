@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct AppRelease: Decodable, Equatable {
+struct AppRelease: Equatable {
     let tag: String
     let commit: String
     var preview: Bool { tag == "main-latest" }
@@ -18,7 +18,7 @@ struct AppRelease: Decodable, Equatable {
     }
 
     static func choose(_ releases: [Self], installed: Self, includePreview: Bool,
-                       ahead: (String, String) throws -> Bool) throws -> Self? {
+                       ahead: (String, String) async throws -> Bool) async throws -> Self? {
         guard let local = version(installed.tag) else { throw UpdateError.invalid }
         let stable = releases.compactMap { release -> (Self, [Int])? in
             version(release.tag).map { (release, $0) }
@@ -33,68 +33,89 @@ struct AppRelease: Decodable, Equatable {
            preview.commit != installed.commit, preview.commit != stable?.0.commit,
            !installed.commit.isEmpty {
             let base = stable?.0.commit ?? installed.commit
-            if try base == installed.commit || ahead(base, preview.commit),
-               try ahead(installed.commit, preview.commit) {
+            let newerThanStable = base == installed.commit ? true : try await ahead(base, preview.commit)
+            if newerThanStable, try await ahead(installed.commit, preview.commit) {
                 return preview
             }
         }
         guard let candidate else { return nil }
         if installed.commit == candidate.commit || installed.commit.isEmpty { return candidate }
-        return try ahead(installed.commit, candidate.commit) ? candidate : nil
+        return try await ahead(installed.commit, candidate.commit) ? candidate : nil
     }
 }
 
 enum UpdateError: LocalizedError {
-    case missingCLI, unavailable, invalid
+    case rateLimited, unavailable, invalid
     var errorDescription: String? {
         switch self {
-        case .missingCLI: "请安装 GitHub CLI，并通过 gh auth login 登录有仓库访问权限的账号。"
-        case .unavailable: "无法访问 GitHub。请检查网络、gh auth status 和 athurg/atfwork 仓库权限。"
+        case .rateLimited: "GitHub 请求次数已达上限，请稍后再试。"
+        case .unavailable: "无法获取 GitHub 发布信息，请稍后再试。"
         case .invalid: "无法识别版本或提交信息。"
         }
     }
 }
 
 enum GitHubUpdates {
-    static func query(_ endpoint: String, filter: String, paginate: Bool = false) throws -> String {
-        let paths = Codex.path.split(separator: ":").map { "\($0)/gh" }
-        guard let gh = paths.first(where: FileManager.default.isExecutableFile(atPath:)) else {
-            throw UpdateError.missingCLI
+    struct Release: Decodable {
+        struct Asset: Decodable { let name, state: String }
+        let tagName: String
+        let draft, prerelease: Bool
+        let body: String?
+        let assets: [Asset]
+
+        var candidate: AppRelease? {
+            guard !draft, !prerelease || tagName == "main-latest",
+                  assets.contains(where: { $0.name == "ATFWork.zip" && $0.state == "uploaded" })
+            else { return nil }
+            let line = body?.split(whereSeparator: \.isNewline).first { $0.hasPrefix("Commit: ") }
+            let commit = line.map { String($0.dropFirst("Commit: ".count)).trimmingCharacters(in: .whitespaces) }
+            return AppRelease(tag: tagName, commit: commit ?? "")
         }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: gh)
-        process.arguments = ["api", "--hostname", "github.com", "repos/athurg/atfwork/" + endpoint,
-                             "--jq", filter] + (paginate ? ["--paginate"] : [])
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardInput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 30) {
-            if process.isRunning { process.terminate() }
-        }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { throw UpdateError.unavailable }
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    static func check(installed: AppRelease, includePreview: Bool) throws -> AppRelease? {
-        let rows = try query("releases?per_page=100", filter: #"""
-        .[] | select(.draft == false and (.prerelease == false or .tag_name == "main-latest"))
-        | select(any(.assets[]; .name == "ATFWork.zip" and .state == "uploaded"))
-        | {tag: .tag_name, commit: ((.body // "") | split("\n") | map(select(startswith("Commit: "))) | first // "" | ltrimstr("Commit: "))}
-        """#, paginate: true)
-        let releases = try rows.split(separator: "\n").map {
-            try JSONDecoder().decode(AppRelease.self, from: Data($0.utf8))
+    private struct Comparison: Decodable { let status: String }
+
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForResource = 30
+        return URLSession(configuration: config)
+    }()
+
+    private static func query<T: Decodable>(_ endpoint: String, as type: T.Type) async throws -> T {
+        let url = URL(string: "https://api.github.com/repos/athurg/atfwork/" + endpoint)!
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue("ATFWork", forHTTPHeaderField: "User-Agent")
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw UpdateError.unavailable }
+        if http.statusCode == 429 || (http.statusCode == 403 && http.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0") {
+            throw UpdateError.rateLimited
+        }
+        guard http.statusCode == 200 else { throw UpdateError.unavailable }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        do { return try decoder.decode(type, from: data) }
+        catch { throw UpdateError.invalid }
+    }
+
+    static func check(installed: AppRelease, includePreview: Bool) async throws -> AppRelease? {
+        var releases: [AppRelease] = []
+        var page = 1
+        while true {
+            let items = try await query("releases?per_page=100&page=\(page)", as: [Release].self)
+            releases += items.compactMap(\.candidate)
+            if items.count < 100 { break }
+            page += 1
         }
         guard !releases.isEmpty else { throw UpdateError.invalid }
-        return try AppRelease.choose(releases, installed: installed, includePreview: includePreview) { base, head in
+        return try await AppRelease.choose(releases, installed: installed, includePreview: includePreview) { base, head in
             guard [base, head].allSatisfy({ $0.count == 40 && $0.allSatisfy(\.isHexDigit) }) else {
                 throw UpdateError.invalid
             }
-            let status = try query("compare/\(base)...\(head)?per_page=1", filter: ".status")
-            switch status {
+            let comparison = try await query("compare/\(base)...\(head)?per_page=1", as: Comparison.self)
+            switch comparison.status {
             case "ahead": return true
             case "behind", "identical": return false
             default: throw UpdateError.invalid
@@ -127,9 +148,12 @@ final class UpdateChecker {
         guard !checking else { return }
         checking = true
         defer { checking = false }
-        let result = await Task.detached(priority: .utility) { [installed] in
-            try GitHubUpdates.check(installed: installed, includePreview: includePreview)
-        }.result
+        let result: Result<AppRelease?, Error>
+        do {
+            result = .success(try await GitHubUpdates.check(installed: installed, includePreview: includePreview))
+        } catch {
+            result = .failure(error)
+        }
         guard !Task.isCancelled else { return }
         let alert = NSAlert()
         switch result {
