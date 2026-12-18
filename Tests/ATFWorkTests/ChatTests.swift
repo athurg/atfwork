@@ -25,7 +25,7 @@ import AppKit
     r=read()
     if r["method"]=="account/rateLimits/read":
         assert "threadId" not in r["params"]
-        send(id=r["id"],result=dict(rateLimits=dict(primary=dict(usedPercent=15,windowDurationMins=300))))
+        send(id=r["id"],result=dict(rateLimits=dict(primary=dict(usedPercent=15,windowDurationMins=300,resetsAt=1800000000))))
         sys.exit()
     if r["method"]=="model/list":
         send(id=2,result={"data":[dict(model="test",displayName="Test",isDefault=True,defaultReasoningEffort="low",supportedReasoningEfforts=[dict(reasoningEffort="high")])]})
@@ -36,9 +36,9 @@ import AppKit
     assert a["sandbox"]=="workspace-write" and os.path.samefile(a["cwd"],os.getcwd())
     assert a["approvalPolicy"]=="on-request"
     if resume:
-        assert a["threadId"]==token and a["approvalsReviewer"]=="auto_review" and a["model"]=="test"
+        assert a["threadId"]==token and a["approvalsReviewer"]=="user" and a["model"]=="test"
     else:
-        assert a["approvalsReviewer"]=="user"
+        assert a["approvalsReviewer"]=="auto_review"
     send(id=3,result=dict(thread=dict(id=token)))
     turn=read()
     b=turn["params"]
@@ -79,6 +79,7 @@ import AppKit
     let store = Store(file: file, binary: tool.path)
     await store.refreshQuota()
     #expect(store.quota?.primary?.remaining == 85)
+    #expect(store.quota?.primary?.resetsAt == 1800000000)
     #expect(!store.refreshingQuota)
     #expect(store.chats.isEmpty)
     for folder in folders {
@@ -94,12 +95,14 @@ import AppKit
         #expect(chat.thread == chat.folder)
         #expect(chat.messages.count == 3)
         #expect(chat.messages[1].tool == .command)
+        #expect(chat.messages.allSatisfy { $0.timestamp != nil })
+        #expect(chat.messages.last?.elapsed != nil)
         #expect(chat.messages.last?.text == chat.folder)
         #expect(chat.messages.last?.kind == .assistant)
     }
     await store.loadModels()
     #expect(store.models.first?.supportedReasoningEfforts.first?.reasoningEffort == "high")
-    store.chats[0].options = Options(model: "test", effort: "high", automatic: true)
+    store.chats[0].options = Options(model: "test", effort: "high", automatic: false)
     store.save()
     let restored = Store(file: file, binary: tool.path)
     let id = restored.chats[0].id
@@ -117,6 +120,7 @@ import AppKit
     restored.stop(other)
     #expect(restored.running[other] == nil)
     #expect(restored.chats[0].messages.last?.kind == .notice)
+    #expect(restored.chats[0].messages.last?.elapsed != nil)
     restored.create(folders[0].path)
     let approvalID = restored.chats[0].id
     restored.chats[0].draft = "approve"
@@ -132,7 +136,7 @@ import AppKit
     await restored.running[approvalID]?.value
     #expect(restored.chats[0].messages.last?.text == "approve")
     restored.chats[1].draft = "ok"
-    restored.chats[1].options = Options(model: "test", effort: "high", automatic: true)
+    restored.chats[1].options = Options(model: "test", effort: "high", automatic: false)
     restored.send(other)
     await restored.running[other]?.value
     #expect(restored.chats[1].messages.last?.kind == .assistant)
@@ -341,6 +345,8 @@ func macPasteboard() throws {
     let legacy = try JSONDecoder().decode(Message.self, from: Data("""
     {"id":"00000000-0000-0000-0000-000000000001","kind":"activity","text":"ls","detail":" · 退出码 0"}
     """.utf8))
+    #expect(legacy.timestamp == nil)
+    #expect(legacy.elapsedLabel == nil)
     let command = Message(kind: .activity, text: "pwd", tool: .command)
     let reply = Message(kind: .assistant, text: "下一步")
     let search = Message(kind: .activity, text: "搜索", tool: .search)
@@ -351,4 +357,38 @@ func macPasteboard() throws {
     #expect(blocks.first?.commandsOnly == true)
     #expect(blocks.last?.commandsOnly == false)
     #expect(TranscriptBlock.group([]).isEmpty)
+}
+
+@Test func turnTimeAndHistory() throws {
+    let start = Date(timeIntervalSince1970: 1800000000)
+    var chat = Chat(directory: "/")
+    chat.messages = [
+        Message(kind: .user, text: "第一轮", timestamp: start.addingTimeInterval(-60)),
+        Message(kind: .user, text: "第二轮", timestamp: start),
+        Message(kind: .activity, text: "pwd", timestamp: start.addingTimeInterval(2)),
+        Message(kind: .assistant, text: "完成", timestamp: start.addingTimeInterval(15))
+    ]
+    chat.finishTurn(at: start.addingTimeInterval(16))
+    let restored = try JSONDecoder().decode(Chat.self, from: JSONEncoder().encode(chat))
+    #expect(restored.messages.last?.elapsedLabel == "用时 16 秒")
+    #expect(restored.messages.last?.timestamp == start.addingTimeInterval(15))
+    #expect(restored.messages.dropLast().allSatisfy { $0.elapsed == nil })
+    chat.finishTurn(at: start.addingTimeInterval(202))
+    #expect(chat.messages.last?.elapsedLabel == "用时 3 分钟 22 秒")
+}
+
+@Test func quotaResetLabels() {
+    let zone = TimeZone(secondsFromGMT: 8 * 3600)!
+    let now = Date(timeIntervalSince1970: 0)
+    func label(_ duration: Int, _ seconds: TimeInterval?) -> String {
+        Quota.Window(usedPercent: 20, windowDurationMins: duration, resetsAt: seconds)
+            .resetLabel(now: now, timeZone: zone)
+    }
+    #expect(label(300, 12120) == "11:22（3小时22分）")
+    #expect(label(300, 1) == "08:00（0小时1分）")
+    #expect(label(10080, 2 * 86400 + 12120) == "01/03 11:22（2天后）")
+    #expect(label(10080, 16 * 3600) == "01/02 00:00（1天后）")
+    #expect(label(10080, 3600) == "01/01 09:00（今天）")
+    #expect(label(300, 0) == "08:00（已到期）")
+    #expect(label(300, nil) == "暂未提供")
 }

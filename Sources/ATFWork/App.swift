@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 @main
 struct ATFWorkApp: App {
@@ -36,8 +37,64 @@ struct Mark: View {
     }
 }
 
+extension Quota.Window {
+    func resetLabel(now: Date, timeZone: TimeZone = .current) -> String {
+        guard let resetsAt else { return "暂未提供" }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let reset = Date(timeIntervalSince1970: resetsAt)
+        func part(_ component: Calendar.Component) -> Int { calendar.component(component, from: reset) }
+        let clock = String(format: "%02d:%02d", part(.hour), part(.minute))
+        let short = (windowDurationMins ?? 1440) < 1440
+        let absolute = short ? clock : String(format: "%02d/%02d ", part(.month), part(.day)) + clock
+        guard reset > now else { return absolute + "（已到期）" }
+        if short {
+            let minutes = max(1, Int(ceil((resetsAt - now.timeIntervalSince1970) / 60)))
+            return absolute + "（\(minutes / 60)小时\(minutes % 60)分）"
+        }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: now),
+                                           to: calendar.startOfDay(for: reset)).day ?? 0
+        return absolute + (days == 0 ? "（今天）" : "（\(days)天后）")
+    }
+}
+
+struct QuotaRows: View {
+    let quota: Quota
+    let showingResetTimes: Bool
+    let now: Date
+
+    var body: some View {
+        Grid(alignment: .leading, horizontalSpacing: 5, verticalSpacing: 6) {
+            if let window = quota.primary { quotaRow(window, "主额度") }
+            if let window = quota.secondary { quotaRow(window, "次额度") }
+        }
+    }
+
+    private func quotaRow(_ window: Quota.Window, _ fallback: String) -> some View {
+        let reset = window.resetLabel(now: now)
+        return GridRow {
+            Text(window.label(fallback))
+            if showingResetTimes {
+                Text(reset)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(maxWidth: .infinity)
+            } else {
+                ProgressView(value: Double(window.remaining), total: 100)
+                    .progressViewStyle(.linear)
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityHint("重置时间 " + reset)
+            }
+            Text("\(window.remaining)%").monospacedDigit().frame(width: 32, alignment: .trailing)
+        }
+    }
+}
+
 struct Sidebar: View {
     @Bindable var store: Store
+    @State private var showingResetTimes = false
     @State private var collapsed: Set<String> = []
 
     var body: some View {
@@ -73,7 +130,7 @@ struct Sidebar: View {
             VStack(alignment: .leading, spacing: 6) {
                 Divider()
                 HStack {
-                    Text("订阅剩余额度")
+                    Text(showingResetTimes && store.quota != nil ? "重置时间 · 剩余额度" : "订阅剩余额度")
                     Spacer()
                     Button {
                         Task { await store.refreshQuota() }
@@ -85,8 +142,9 @@ struct Sidebar: View {
                 }
                 .foregroundStyle(.secondary)
                 if let quota = store.quota {
-                    if let window = quota.primary { quotaRow(window, "主额度") }
-                    if let window = quota.secondary { quotaRow(window, "次额度") }
+                    TimelineView(.everyMinute) { context in
+                        QuotaRows(quota: quota, showingResetTimes: showingResetTimes, now: context.date)
+                    }
                 } else {
                     Text(store.refreshingQuota ? "正在查询…" : "暂时无法获取额度")
                         .foregroundStyle(.secondary)
@@ -96,6 +154,8 @@ struct Sidebar: View {
             .padding(.horizontal, 14)
             .padding(.bottom, 12)
             .background(.bar)
+            .contentShape(Rectangle())
+            .onHover { showingResetTimes = $0 }
         }
         .buttonStyle(.borderless)
         .onChange(of: store.selected) {
@@ -103,19 +163,6 @@ struct Sidebar: View {
                 collapsed.remove(chat.directory)
             }
         }
-    }
-
-    private func quotaRow(_ window: Quota.Window, _ fallback: String) -> some View {
-        HStack {
-            Text(window.label(fallback))
-            ProgressView(value: Double(window.remaining), total: 100)
-                .progressViewStyle(.linear)
-                .controlSize(.small)
-            Text("\(window.remaining)%").monospacedDigit()
-        }
-        .help(window.resetsAt.map {
-            "重置时间 " + Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .shortened)
-        } ?? "账号剩余额度")
     }
 
     private func projectLabel(_ path: String) -> some View {
@@ -143,7 +190,12 @@ struct Sidebar: View {
         ForEach(chats) { chat in
             HStack {
                 Text(chat.title).lineLimit(1)
-                Spacer()
+                Spacer(minLength: 2)
+                if let date = chat.updatedAt {
+                    Text(date, format: Calendar.current.isDateInToday(date)
+                        ? .dateTime.hour().minute() : .dateTime.month(.twoDigits).day(.twoDigits))
+                        .font(.caption2).foregroundStyle(.secondary).fixedSize()
+                }
                 if store.approvals[chat.id]?.first != nil {
                     Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
                 } else if store.running[chat.id] != nil {
@@ -218,8 +270,7 @@ struct NewConversation: View {
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 .help(store.pending.directory ?? "临时文件可能被系统清理，请及时另存重要内容。")
                 .padding(.horizontal, 24).padding(.vertical, 10)
-            SessionControls(settings: $store.pending.options, store: store)
-            MessageInput(store: store, directory: store.pending.directory, text: $store.pending.text, images: $store.pending.images, busy: false, action: store.sendFirstMessage)
+            MessageInput(store: store, directory: store.pending.directory, text: $store.pending.text, images: $store.pending.images, settings: $store.pending.options, busy: false, action: store.sendFirstMessage)
                 .id(store.pending.directory)
         }
         .frame(maxWidth: 720).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -233,58 +284,79 @@ struct MessageInput: View {
     let directory: String?
     @Binding var text: String
     @Binding var images: [Attachment]?
+    @Binding var settings: Options?
     let busy: Bool
     let action: () -> Void
     @State private var preview = false
     @State private var error: String?
 
-    var body: some View {
-        VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                Thumbnails(images: images ?? []) { image in
-                    images?.removeAll { $0.id == image.id }
-                    store.discardIfUnused(image)
-                }
-                HStack(alignment: .bottom, spacing: 12) {
-                    if preview {
-                        ScrollView {
-                            MarkdownView(text, directory: directory).frame(maxWidth: .infinity, alignment: .leading)
-                        }.frame(height: 160).textSelection(.enabled)
-                    } else {
-                        Composer(text: $text, images: $images, error: $error) {
-                            if !busy { action() }
-                        }
-                        .overlay(alignment: .topLeading) {
-                            if text.isEmpty {
-                                Text("给 Codex 发送消息").foregroundStyle(.tertiary)
-                                    .padding(.top, 7).padding(.leading, 5).allowsHitTesting(false)
-                            }
-                        }
-                    }
-                    Button { preview.toggle() } label: {
-                        Image(systemName: preview ? "pencil" : "eye").frame(width: 28, height: 32)
-                    }.buttonStyle(.plain).help(preview ? "编辑 Markdown" : "预览 Markdown")
-                        .disabled(text.isEmpty && !preview)
-                    Button {
-                        preview = false
-                        action()
-                    } label: {
-                        Image(systemName: busy ? "stop.circle.fill" : "arrow.up.circle.fill")
-                            .font(.system(size: 31)).foregroundStyle(.tint)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!busy && images?.isEmpty != false && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .help(busy ? "停止" : "发送")
-                }
-            }
-            .font(.system(size: 15))
-            .padding(14)
-            .background(.background, in: RoundedRectangle(cornerRadius: 19))
-            .overlay(RoundedRectangle(cornerRadius: 19).stroke(.quaternary))
-            .shadow(color: .black.opacity(0.06), radius: 7, y: 2)
-            .frame(maxWidth: 800).padding(.horizontal, 24)
-            Text("Return 发送  ·  Shift Return 换行").font(.caption).foregroundStyle(.secondary).padding(.vertical, 10)
+    private func addImages() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.allowsMultipleSelection = true
+        panel.prompt = "添加图片"
+        guard panel.runModal() == .OK else { return }
+        var result = images ?? []
+        for url in panel.urls {
+            do { result.append(try Attachment(data: Data(contentsOf: url))) }
+            catch { self.error = error.localizedDescription }
         }
+        images = result
+    }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        VStack(alignment: .leading, spacing: 6) {
+            Thumbnails(images: images ?? []) { image in
+                images?.removeAll { $0.id == image.id }
+                store.discardIfUnused(image)
+            }
+            if preview {
+                ScrollView {
+                    MarkdownView(text, directory: directory).frame(maxWidth: .infinity, alignment: .leading)
+                }.frame(height: 160).textSelection(.enabled).padding(5)
+            } else {
+                Composer(text: $text, images: $images, error: $error) {
+                    if !busy { action() }
+                }
+                .overlay(alignment: .topLeading) {
+                    if text.isEmpty {
+                        Text(busy ? "准备下一条消息…" : "给 Codex 发送消息…")
+                            .foregroundStyle(.tertiary)
+                            .padding(.top, 7).padding(.leading, 5).allowsHitTesting(false)
+                    }
+                }
+                .frame(minHeight: 44, alignment: .top)
+            }
+            HStack(spacing: 8) {
+                Button(action: addImages) {
+                    Image(systemName: "plus").font(.system(size: 17, weight: .medium)).frame(width: 26, height: 28)
+                }.help("添加图片")
+                SessionControls(settings: $settings, store: store).disabled(busy)
+                Button { preview.toggle() } label: {
+                    Image(systemName: preview ? "pencil" : "eye").frame(width: 26, height: 28)
+                }.help(preview ? "编辑 Markdown" : "预览 Markdown")
+                    .disabled(text.isEmpty && !preview)
+                Button {
+                    preview = false
+                    action()
+                } label: {
+                    Image(systemName: busy ? "stop.fill" : "arrow.up")
+                        .font(.system(size: busy ? 12 : 16, weight: .semibold))
+                        .foregroundStyle(.white).frame(width: 29, height: 29)
+                        .background(Color.blue, in: Circle())
+                }
+                .disabled(!busy && images?.isEmpty != false && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .help(busy ? "停止" : "Return 发送，Shift Return 换行")
+            }
+            .buttonStyle(.plain)
+        }
+        .font(.system(size: 15))
+        .padding(10)
+        .background(.background, in: shape)
+        .overlay(shape.stroke(.quaternary, lineWidth: 0.8))
+        .shadow(color: .black.opacity(0.07), radius: 14, y: 3)
+        .frame(maxWidth: 800).padding(.horizontal, 26).padding(.vertical, 14)
         .alert("图片导入失败", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("好") { error = nil }
         } message: { Text(error ?? "") }
@@ -351,11 +423,10 @@ struct Conversation: View {
                 }.padding(12).background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
                     .frame(maxWidth: 800).padding(.horizontal, 24)
             }
-            SessionControls(settings: $chat.options, store: store)
-                .disabled(busy).onChange(of: chat.options) { store.save() }
-            MessageInput(store: store, directory: chat.directory, text: $chat.draft, images: $chat.draftImages, busy: busy) {
+            MessageInput(store: store, directory: chat.directory, text: $chat.draft, images: $chat.draftImages, settings: $chat.options, busy: busy) {
                 if busy { store.stop(chat.id) } else { store.send(chat.id) }
             }
+            .onChange(of: chat.options) { store.save() }
             .onChange(of: chat.draftImages) { store.scheduleSave() }
             .onChange(of: chat.draft) { store.scheduleSave() }
         }
@@ -370,12 +441,32 @@ struct Conversation: View {
     }
 }
 
+struct MessageTime: View {
+    let message: Message
+
+    var body: some View {
+        if let date = message.timestamp {
+            HStack(spacing: 7) {
+                Text(date, format: Calendar.current.isDateInToday(date)
+                    ? .dateTime.hour().minute() : .dateTime.month().day().hour().minute())
+                if let label = message.elapsedLabel {
+                    Text("·")
+                    Text(label)
+                }
+            }
+            .font(.caption).monospacedDigit().foregroundStyle(.secondary)
+            .help(date.formatted(date: .long, time: .standard))
+        }
+    }
+}
+
 struct MessageRow: View {
     let message: Message
     let directory: String
     @State private var hovering = false
     var body: some View {
-        Group {
+        VStack(alignment: message.kind == .user ? .trailing : .leading, spacing: 7) {
+            if message.kind != .user { MessageTime(message: message) }
             switch message.kind {
             case .user:
                 VStack(alignment: .leading, spacing: 7) {
@@ -401,6 +492,7 @@ struct MessageRow: View {
             case .notice:
                 Label(message.text, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
             }
+            if message.kind == .user { MessageTime(message: message) }
         }.textSelection(.enabled).font(.system(size: 15))
     }
 }
@@ -444,7 +536,14 @@ struct SessionControls: View {
         return ["none":"关闭","minimal":"最低","low":"低","medium":"中","high":"高","xhigh":"极高"][key] ?? key
     }
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 6) {
+            Menu {
+                Button("请求批准") { update { $0.automatic = false } }
+                Button("帮我批准") { update { $0.automatic = true } }
+            } label: {
+                Text(options.automatic ? "帮我批准" : "请求批准").foregroundStyle(.secondary)
+            }.fixedSize().help(options.automatic ? "Codex 根据风险自动批准或拒绝，部分请求仍需确认" : "需要审批时由你决定")
+            Spacer(minLength: 0)
             Menu {
                 Button("跟随 Codex 配置") { update { $0.model = nil; $0.effort = nil } }
                 ForEach(store.models) { entry in
@@ -455,8 +554,8 @@ struct SessionControls: View {
                 Divider()
                 Button("刷新模型列表") { Task { await store.loadModels() } }
             } label: {
-                Label(options.model.flatMap { model?.displayName ?? $0 } ?? "默认模型", systemImage: "cpu")
-            }.fixedSize().help(store.modelError ?? "选择模型")
+                Label(options.model.flatMap { model?.displayName ?? $0 } ?? "默认模型", systemImage: "bolt.fill").lineLimit(1)
+            }.help(store.modelError ?? "选择模型")
             Menu {
                 Button("默认深度") { update { $0.effort = nil } }
                 ForEach(model?.supportedReasoningEfforts ?? [], id: \.reasoningEffort) { entry in
@@ -465,17 +564,12 @@ struct SessionControls: View {
                     }
                 }
             } label: {
-                Label(level(options.effort), systemImage: "brain")
+                Text(level(options.effort)).foregroundStyle(.secondary)
             }.fixedSize().help("思考深度").disabled(model == nil)
-            Spacer(minLength: 0)
-            Menu {
-                Button("请求批准") { update { $0.automatic = false } }
-                Button("帮我批准") { update { $0.automatic = true } }
-            } label: {
-                Label(options.automatic ? "帮我批准" : "请求批准", systemImage: "checkmark.shield")
-            }.fixedSize().help(options.automatic ? "Codex 根据风险自动批准或拒绝，部分请求仍需确认" : "需要审批时由你决定")
         }
-        .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true)
-        .controlSize(.small).padding(.vertical, 10).frame(maxWidth: 800).padding(.horizontal, 28)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .font(.system(size: 13))
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

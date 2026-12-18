@@ -8,6 +8,16 @@ struct Message: Identifiable, Codable {
     var detail = ""
     var tool: ToolKind?
     var images: [Attachment]?
+    var timestamp: Date? = Date()
+    var elapsed: TimeInterval?
+
+    var elapsedLabel: String? {
+        guard let elapsed else { return nil }
+        if elapsed < 1 { return "用时不到 1 秒" }
+        let seconds = Int(elapsed.rounded())
+        return "用时 " + [(seconds / 3600, "小时"), (seconds / 60 % 60, "分钟"), (seconds % 60, "秒")]
+            .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: " ")
+    }
 }
 
 struct Chat: Identifiable, Codable {
@@ -23,6 +33,11 @@ struct Chat: Identifiable, Codable {
     var messages: [Message] = [] {
         didSet { updatedAt = Date() }
     }
+    mutating func finishTurn(at end: Date = Date()) {
+        guard let start = messages.last(where: { $0.kind == .user })?.timestamp else { return }
+        messages[messages.count - 1].elapsed = max(0, end.timeIntervalSince(start))
+    }
+
     var folder: String { URL(fileURLWithPath: directory).lastPathComponent }
     var title: String {
         guard let first = messages.first(where: { $0.kind == .user }) else { return "新会话" }
@@ -252,6 +267,7 @@ final class Store {
         approvals[id] = nil
         task.cancel()
         chats[i].messages.append(Message(kind: .notice, text: "已停止。已执行的操作可能仍然生效。"))
+        chats[i].finishTurn()
         save()
     }
 
@@ -285,11 +301,12 @@ final class Store {
                 case .thread(let key): chats[index].thread = key
                 case .failure(let error):
                     chats[index].messages.append(Message(kind: .notice, text: error))
+                    chats[index].finishTurn()
                     if chats[index].draft.isEmpty && chats[index].draftImages?.isEmpty != false {
                         chats[index].draft = prompt
                         chats[index].draftImages = images
                     }
-                case .complete: break
+                case .complete: chats[index].finishTurn()
                 case .activity, .reply:
                     let key: String
                     var message: Message
@@ -302,6 +319,7 @@ final class Store {
                     } else { continue }
                     if let position = items[key] {
                         message.id = chats[index].messages[position].id
+                        message.timestamp = chats[index].messages[position].timestamp
                         chats[index].messages[position] = message
                     } else {
                         items[key] = chats[index].messages.count

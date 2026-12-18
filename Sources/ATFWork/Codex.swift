@@ -87,7 +87,7 @@ struct Approval: Sendable, Equatable, Identifiable {
 struct Options: Codable, Equatable, Sendable {
     var model: String?
     var effort: String?
-    var automatic = false
+    var automatic = true
 }
 
 struct Codex {

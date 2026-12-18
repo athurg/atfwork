@@ -61,6 +61,9 @@ struct ToolGroup: View {
                         Text(block.commandsOnly ? "执行了 \(block.items.count) 条命令" : "调用了 \(block.items.count) 次工具")
                         Image(systemName: isOpen ? "chevron.down" : "chevron.right")
                             .font(.system(size: 10, weight: .medium))
+                        if !isOpen, let last = block.items.last {
+                            MessageTime(message: last)
+                        }
                     }
                     .font(.system(size: 14))
                     .foregroundStyle(.secondary)
@@ -102,6 +105,7 @@ private struct ToolRow: View {
                     Image(systemName: message.toolKind.icon).frame(width: 16)
                     Text(verbatim: title).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 0)
+                    MessageTime(message: message).fixedSize()
                     Image(systemName: open ? "chevron.down" : "chevron.right")
                         .font(.caption2).opacity(hovered || open ? 1 : 0)
                 }
