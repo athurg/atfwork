@@ -19,6 +19,9 @@ import AppKit
     def send(**obj):
         print(json.dumps(obj), flush=True)
     assert sys.argv[1:]==["app-server"]
+    home=os.environ["CODEX_HOME"]
+    assert os.path.samefile(home,os.path.join(os.path.dirname(sys.argv[0]),"Codex"))
+    assert os.environ["CODEX_SQLITE_HOME"]==home
     assert read()["method"]=="initialize"
     send(id=1,result={})
     assert read()["method"]=="initialized"
@@ -529,4 +532,22 @@ func macPasteboard() throws {
     #expect(store.approvals[chat] == [safari, first])
     let generic = try ApprovalInfo("mcpServer/elicitation/request", ["message": "Confirm?"], directory: "/tmp")
     #expect(generic.key == nil)
+}
+
+@Test func sharedCodexLogin() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    let auth = root.appending(path: "auth.json")
+    try Data("login".utf8).write(to: auth)
+    let home = CodexHome(directory: root.appending(path: "private"))
+    for _ in 0..<2 {
+        var env = ["CODEX_HOME": root.path, "CODEX_SQLITE_HOME": root.path]
+        try home.configure(&env)
+        #expect(env["CODEX_HOME"] == home.directory.path)
+        #expect(env["CODEX_SQLITE_HOME"] == home.directory.path)
+    }
+    #expect(try fm.destinationOfSymbolicLink(atPath: home.directory.appending(path: "auth.json").path)
+            == auth.path)
 }

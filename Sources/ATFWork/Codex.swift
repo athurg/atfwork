@@ -96,7 +96,8 @@ struct Codex {
         }
     }
 
-    static func run(directory: String, thread: String?, prompt: String?, images: [Attachment] = [], options: Options = Options(),
+    static func run(home: URL, directory: String, thread: String?, prompt: String?,
+                    images: [Attachment] = [], options: Options = Options(),
                     quotaOnly: Bool = false, binary: String? = executable) -> AsyncStream<Event> {
         AsyncStream { stream in
             guard let binary else {
@@ -109,6 +110,12 @@ struct Codex {
             process.currentDirectoryURL = URL(fileURLWithPath: directory)
             var env = ProcessInfo.processInfo.environment
             env["PATH"] = path
+            do { try CodexHome(directory: home).configure(&env) }
+            catch {
+                stream.yield(.failure("无法准备 Codex 独立目录 \(home.path)\n" + error.localizedDescription))
+                stream.finish()
+                return
+            }
             process.environment = env
             process.arguments = ["app-server"]
             let input = Pipe(), output = Pipe(), errors = Pipe()

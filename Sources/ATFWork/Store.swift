@@ -114,7 +114,7 @@ final class Store {
         defer { refreshingQuota = false }
         let revision = quotaRevision
         var snapshot: Quota?
-        for await event in Codex.run(directory: NSHomeDirectory(), thread: nil, prompt: nil,
+        for await event in Codex.run(home: codexHome, directory: NSHomeDirectory(), thread: nil, prompt: nil,
                                      quotaOnly: true, binary: binary) {
             if case .quota(let value) = event { snapshot = value }
         }
@@ -139,7 +139,7 @@ final class Store {
         modelError = nil
         configuredModel = nil
         configuredEffort = nil
-        for await event in Codex.run(directory: directory, thread: nil, prompt: nil, binary: binary) {
+        for await event in Codex.run(home: codexHome, directory: directory, thread: nil, prompt: nil, binary: binary) {
             guard !Task.isCancelled, directory == modelDirectory else { return }
             switch event {
             case .models(let list, let model, let effort):
@@ -194,6 +194,7 @@ final class Store {
 
     var issue: String?
     private let file: URL
+    private var codexHome: URL { file.deletingLastPathComponent().appending(path: "Codex") }
     private var canWrite = true
     private var pendingSave: Task<Void, Never>?
     private let binary: String?
@@ -337,7 +338,8 @@ final class Store {
         running[id] = Task {
             guard !Task.isCancelled else { return }
             var items: [String: Int] = [:]
-            for await event in Codex.run(directory: directory, thread: thread, prompt: prompt, images: images, options: options, binary: binary) {
+            for await event in Codex.run(home: codexHome, directory: directory, thread: thread, prompt: prompt,
+                                         images: images, options: options, binary: binary) {
                 guard !Task.isCancelled, let index = chats.firstIndex(where: { $0.id == id }) else { return }
                 switch event {
                 case .approval(let request): enqueue(id, request)
