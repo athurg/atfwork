@@ -12,7 +12,7 @@ enum Event: Equatable, Sendable {
     case delta(String, String)
     case failure(String), complete
 
-    case approval(Approval), models([ModelOption], String?, String?)
+    case approval(Approval), models([ModelOption], String?, String?, String?)
 
     static func item(_ item: JSON) -> Event? {
         guard let id = item["id"] as? String else { return nil }
@@ -100,7 +100,8 @@ struct Codex {
 
     static func run(home: URL, directory: String, thread: String?, prompt: String?,
                     images: [Attachment] = [], options: Options = Options(),
-                    quotaOnly: Bool = false, binary: String? = executable) -> AsyncStream<Event> {
+                    quotaOnly: Bool = false, configEdits: [String: String?] = [:],
+                    binary: String? = executable) -> AsyncStream<Event> {
         AsyncStream { stream in
             guard let binary else {
                 stream.yield(.failure("找不到 codex，请先安装 Codex CLI。"))
@@ -133,7 +134,7 @@ struct Codex {
             stream.onTermination = { _ in
                 if process.isRunning { process.terminate() }
             }
-            if quotaOnly {
+            if quotaOnly || !configEdits.isEmpty {
                 DispatchQueue.global().asyncAfter(deadline: .now() + 15) { stream.finish() }
             }
             DispatchQueue.global().async {
@@ -145,7 +146,8 @@ struct Codex {
                     stream.finish()
                 }
                 var rpc = Session(directory: directory, thread: thread, prompt: prompt, images: images,
-                                  options: options, quotaOnly: quotaOnly, writer: input.fileHandleForWriting, stream: stream)
+                                  options: options, quotaOnly: quotaOnly, configEdits: configEdits,
+                                  writer: input.fileHandleForWriting, stream: stream)
                 do {
                     try rpc.start()
                     var buffer = Data()
@@ -178,6 +180,7 @@ private struct Session {
     let images: [Attachment]
     let options: Options
     let quotaOnly: Bool
+    let configEdits: [String: String?]
     let writer: FileHandle
     let stream: AsyncStream<Event>.Continuation
     var models: [ModelOption] = []
@@ -289,7 +292,8 @@ private struct Session {
         }
         if obj["id"] as? Int == 6 {
             let config = (obj["result"] as? JSON)?["config"] as? JSON
-            stream.yield(.models(models, config?["model"] as? String, config?["model_reasoning_effort"] as? String))
+            stream.yield(.models(models, config?["model"] as? String, config?["model_reasoning_effort"] as? String,
+                                 config?["approvals_reviewer"] as? String))
             return true
         }
         // A slow or unsupported quota lookup must never interrupt a turn.
@@ -307,7 +311,12 @@ private struct Session {
         switch obj["id"] as? Int {
         case 1:
             try send("initialized", nil, [:])
-            if quotaOnly {
+            if !configEdits.isEmpty {
+                let edits: [JSON] = configEdits.map { key, value in
+                    ["keyPath": key, "value": value.map { $0 as Any } ?? NSNull(), "mergeStrategy": "replace"]
+                }
+                try send("config/batchWrite", 7, ["edits": edits])
+            } else if quotaOnly {
                 try send("account/rateLimits/read", 5, ["excludeResetCreditDetails": true])
             } else if prompt == nil {
                 try send("model/list", 2, [:])
@@ -324,6 +333,9 @@ private struct Session {
             } else {
                 try send("config/read", 6, ["cwd": directory, "includeLayers": false])
             }
+        case 7:
+            stream.yield(.complete)
+            return true
         case 4:
             if let turn = result["turn"] as? JSON { turnID = turn["id"] as? String }
         case 3:

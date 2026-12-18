@@ -92,20 +92,21 @@ final class Store {
     func sendFirstMessage() {
         let draft = pending
         guard selected == nil, draft.images?.isEmpty == false || !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let options = draft.options ?? newChatOptions
         if let directory = draft.directory {
             var folder: ObjCBool = false
             guard FileManager.default.fileExists(atPath: directory, isDirectory: &folder), folder.boolValue else {
                 issue = "无法访问目录，请重新选择。\n" + directory
                 return
             }
-            create(directory, options: draft.options, text: draft.text)
+            create(directory, options: options, text: draft.text)
         } else {
-            createTemporary(options: draft.options, text: draft.text)
+            createTemporary(options: options, text: draft.text)
         }
         guard let selected, let index = chats.firstIndex(where: { $0.id == selected }) else { return }
         chats[index].draftImages = draft.images
         pending = NewChatDraft()
-        send(selected)
+        send(selected, afterSavingDefaults: defaultsWrite)
     }
 
     var missingTemporary: UUID?
@@ -186,6 +187,11 @@ final class Store {
     var modelError: String?
     var configuredModel: String?
     var configuredEffort: String?
+    private var configuredReviewer: String?
+    var newChatOptions: Options { Options(automatic: configuredReviewer != "user") }
+    private var defaultsWrite: Task<Void, Never>?
+    private var pendingDefaultEdits: [String: String?] = [:]
+    private var defaultsRevision = 0
     var defaultModelID: String? { configuredModel ?? models.first(where: { $0.isDefault })?.model }
     var modelDirectory: String {
         if let selected, let chat = chats.first(where: { $0.id == selected }) {
@@ -195,22 +201,50 @@ final class Store {
     }
 
     func loadModels() async {
+        await defaultsWrite?.value
+        guard !Task.isCancelled else { return }
         let directory = modelDirectory
+        let revision = defaultsRevision
         modelError = nil
         configuredModel = nil
         configuredEffort = nil
         for await event in Codex.run(home: codexHome, directory: directory, thread: nil, prompt: nil, binary: binary) {
-            guard !Task.isCancelled, directory == modelDirectory else { return }
+            guard !Task.isCancelled, directory == modelDirectory, revision == defaultsRevision else { return }
             switch event {
-            case .models(let list, let model, let effort):
+            case .models(let list, let model, let effort, let reviewer):
                 configuredModel = model
                 configuredEffort = effort
+                configuredReviewer = reviewer
                 models = list
                 if list.isEmpty { modelError = "没有可用模型" }
                 else if defaultModelID == nil { modelError = "Codex 未提供默认模型，请手动选择" }
             case .failure(let error): modelError = error
             default: break
             }
+        }
+    }
+
+    func saveNewChatDefaults(_ edits: [String: String?]) {
+        defaultsRevision += 1
+        pendingDefaultEdits.merge(edits) { _, latest in latest }
+        guard defaultsWrite == nil else { return }
+        defaultsWrite = Task {
+            while !pendingDefaultEdits.isEmpty {
+                let edits = pendingDefaultEdits
+                pendingDefaultEdits.removeAll()
+                var error = "Codex 未确认配置已写入。"
+                for await event in Codex.run(home: codexHome, directory: NSHomeDirectory(), thread: nil,
+                                             prompt: nil, configEdits: edits, binary: binary) {
+                    switch event {
+                    case .complete: error = ""
+                    case .failure(let message): error = message
+                    default: break
+                    }
+                }
+                if !error.isEmpty { issue = "无法保存新会话默认设置。\n" + error }
+            }
+            defaultsWrite = nil
+            Task { await loadModels() }
         }
     }
 
@@ -417,7 +451,7 @@ final class Store {
         save()
     }
 
-    func send(_ id: UUID) {
+    func send(_ id: UUID, afterSavingDefaults: Task<Void, Never>? = nil) {
         guard running[id] == nil, let i = chats.firstIndex(where: { $0.id == id }) else { return }
         let options = chats[i].options ?? Options()
         let prompt = chats[i].draft
@@ -432,6 +466,7 @@ final class Store {
         save()
         progress[id] = TurnProgress(baseline: chats[i].usage?.total)
         running[id] = Task {
+            await afterSavingDefaults?.value
             guard !Task.isCancelled else { return }
             var items: [String: Int] = [:]
             for await event in Codex.run(home: codexHome, directory: directory, thread: thread, prompt: prompt,

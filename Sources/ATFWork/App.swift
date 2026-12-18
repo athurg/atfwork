@@ -695,7 +695,8 @@ struct NewConversation: View {
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 .help(store.pending.directory ?? "临时文件可能被系统清理，请及时另存重要内容。")
                 .padding(.horizontal, 24).padding(.vertical, 10)
-            MessageInput(store: store, directory: store.pending.directory, text: $store.pending.text, images: $store.pending.images, settings: $store.pending.options, busy: false, action: store.sendFirstMessage)
+            MessageInput(store: store, directory: store.pending.directory, text: $store.pending.text, images: $store.pending.images,
+                         settings: $store.pending.options, editingDefaults: true, busy: false, action: store.sendFirstMessage)
                 .id(store.pending.directory)
         }
         .frame(maxWidth: 720).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -711,6 +712,7 @@ struct MessageInput: View {
     @Binding var text: String
     @Binding var images: [Attachment]?
     @Binding var settings: Options?
+    var editingDefaults = false
     let busy: Bool
     let action: () -> Void
     @State private var preview = false
@@ -758,7 +760,7 @@ struct MessageInput: View {
                 Button(action: addImages) {
                     Image(systemName: "plus").font(.system(size: 17, weight: .medium)).frame(width: 26, height: 28)
                 }.help("添加图片").hoverBackground()
-                SessionControls(settings: $settings, store: store).disabled(busy)
+                SessionControls(settings: $settings, store: store, editingDefaults: editingDefaults).disabled(busy)
                 Button { preview.toggle() } label: {
                     Image(systemName: preview ? "pencil" : "eye").frame(width: 26, height: 28)
                 }.help(preview ? "编辑 Markdown" : "预览 Markdown")
@@ -975,14 +977,16 @@ struct CopyButton: View {
 struct SessionControls: View {
     @Binding var settings: Options?
     let store: Store
-    var options: Options { settings ?? Options() }
+    let editingDefaults: Bool
+    var options: Options { settings ?? (editingDefaults ? store.newChatOptions : Options()) }
     var modelID: String? { options.model ?? store.defaultModelID }
     var model: ModelOption? { store.models.first { $0.model == modelID } }
     var modelName: String { model?.displayName ?? modelID ?? (store.modelError == nil ? "读取模型…" : "模型不可用") }
-    func update(_ change: (inout Options) -> Void) {
+    func update(defaults edits: [String: String?] = [:], _ change: (inout Options) -> Void) {
         var value = options
         change(&value)
         settings = value
+        if editingDefaults && !edits.isEmpty { store.saveNewChatDefaults(edits) }
     }
     func level(_ key: String?) -> String {
         guard let key else { return "默认深度" }
@@ -993,7 +997,10 @@ struct SessionControls: View {
             Button("跟随 Codex 配置（\(store.defaultModelID ?? "自动")）") { update { $0.model = nil; $0.effort = nil } }
             ForEach(store.models) { entry in
                 Button(entry.displayName) {
-                    update { $0.model = entry.model; $0.effort = entry.defaultReasoningEffort }
+                    update(defaults: ["model": entry.model, "model_reasoning_effort": entry.defaultReasoningEffort]) {
+                        $0.model = entry.model
+                        $0.effort = entry.defaultReasoningEffort
+                    }
                 }
             }
             Divider()
@@ -1006,8 +1013,8 @@ struct SessionControls: View {
     var body: some View {
         HStack(spacing: 6) {
             Menu {
-                Button("请求批准") { update { $0.automatic = false } }
-                Button("帮我批准") { update { $0.automatic = true } }
+                Button("请求批准") { update(defaults: ["approvals_reviewer": "user"]) { $0.automatic = false } }
+                Button("帮我批准") { update(defaults: ["approvals_reviewer": "auto_review"]) { $0.automatic = true } }
             } label: {
                 Text(options.automatic ? "帮我批准" : "请求批准").foregroundStyle(.secondary)
             }.fixedSize().hoverBackground().help(options.automatic ? "Codex 根据风险自动批准或拒绝，部分请求仍需确认" : "需要审批时由你决定")
@@ -1019,10 +1026,13 @@ struct SessionControls: View {
             .hoverBackground()
             .help(store.modelError ?? "选择模型 · " + modelName)
             Menu {
-                Button("默认深度") { update { $0.effort = nil } }
+                Button("默认深度") { update(defaults: ["model_reasoning_effort": nil]) { $0.effort = nil } }
                 ForEach(model?.supportedReasoningEfforts ?? [], id: \.reasoningEffort) { entry in
                     Button(level(entry.reasoningEffort)) {
-                        update { $0.model = model?.model; $0.effort = entry.reasoningEffort }
+                        update(defaults: ["model": model?.model, "model_reasoning_effort": entry.reasoningEffort]) {
+                            $0.model = model?.model
+                            $0.effort = entry.reasoningEffort
+                        }
                     }
                 }
             } label: {

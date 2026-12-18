@@ -3,6 +3,55 @@ import Foundation
 import AppKit
 @testable import ATFWork
 
+@MainActor @Test func savesNewChatDefaultsWithoutCreatingThread() async throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    let file = root.appending(path: "chats.json")
+    let tool = root.appending(path: "fake")
+    try #"""
+    #!/usr/bin/python3
+    import json, os, pathlib, sys
+    def read():
+        return json.loads(sys.stdin.readline())
+    def send(request, result):
+        print(json.dumps(dict(id=request["id"], result=result)), flush=True)
+    send(read(), {})
+    assert read()["method"] == "initialized"
+    request = read()
+    config = pathlib.Path(os.environ["CODEX_HOME"]) / "written.json"
+    if request["method"] == "config/batchWrite":
+        settings = {}
+        for edit in request["params"]["edits"]:
+            assert edit["mergeStrategy"] == "replace"
+            settings[edit["keyPath"]] = edit["value"]
+        config.write_text(json.dumps(settings))
+        send(request, {"status": "ok"})
+    else:
+        assert request["method"] == "model/list"
+        send(request, {"data": [{"model":"test","displayName":"Test","isDefault":True,"defaultReasoningEffort":"low","supportedReasoningEfforts":[]}]})
+        request = read()
+        assert request["method"] == "config/read"
+        send(request, {"config": json.loads(config.read_text())})
+    """#.write(to: tool, atomically: true, encoding: .utf8)
+    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
+    let store = Store(file: file, binary: tool.path)
+    store.saveNewChatDefaults(["model": "test", "model_reasoning_effort": "high"])
+    store.saveNewChatDefaults(["model_reasoning_effort": nil, "approvals_reviewer": "user"])
+    await store.loadModels()
+    let config = root.appending(path: "Codex/written.json")
+    let settings = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: config)) as? [String: Any])
+    #expect(settings["model"] as? String == "test")
+    #expect(settings["model_reasoning_effort"] is NSNull)
+    #expect(settings["approvals_reviewer"] as? String == "user")
+    #expect(store.defaultModelID == "test")
+    #expect(!store.newChatOptions.automatic)
+    #expect(store.issue == nil)
+    #expect(!fm.fileExists(atPath: file.path))
+    #expect(store.chats.isEmpty)
+}
+
 @MainActor @Test func concurrentAndResume() async throws {
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let fm = FileManager.default
