@@ -10,11 +10,16 @@ struct Message: Identifiable, Codable {
 
 struct Chat: Identifiable, Codable {
     var id = UUID()
-    let directory: String
+    var directory: String
+    var temporary: Bool?
+    var updatedAt: Date?
+    var isTemporary: Bool { temporary == true }
     var thread: String?
     var options: Options?
     var draft = ""
-    var messages: [Message] = []
+    var messages: [Message] = [] {
+        didSet { updatedAt = Date() }
+    }
     var folder: String { URL(fileURLWithPath: directory).lastPathComponent }
     var title: String {
         guard let first = messages.first(where: { $0.kind == .user }) else { return "新会话" }
@@ -22,10 +27,59 @@ struct Chat: Identifiable, Codable {
     }
 }
 
+struct NewChatDraft {
+    var directory: String?
+    var options: Options?
+    var text = ""
+}
+
+private struct Archive: Codable {
+    var chats: [Chat]
+    var projects: [String]
+}
+
 @MainActor @Observable
 final class Store {
     var chats: [Chat] = []
+    private(set) var projects: [String] = []
     var selected: UUID?
+    var pending = NewChatDraft()
+
+    func begin(in directory: String? = nil) {
+        pending.directory = directory
+        selected = nil
+    }
+
+    func sendFirstMessage() {
+        let draft = pending
+        guard selected == nil, !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if let directory = draft.directory {
+            var folder: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: directory, isDirectory: &folder), folder.boolValue else {
+                issue = "无法访问目录，请重新选择。\n" + directory
+                return
+            }
+            create(directory, options: draft.options, text: draft.text)
+        } else {
+            createTemporary(options: draft.options, text: draft.text)
+        }
+        guard let selected else { return }
+        pending = NewChatDraft()
+        send(selected)
+    }
+
+    var missingTemporary: UUID?
+
+    // Keep storage indices stable while views sort by message activity.
+    var groupedChats: [String?: [Chat]] {
+        let recent = chats.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+        return Dictionary(grouping: recent) { $0.isTemporary ? nil : $0.directory }
+    }
+
+    func moveProjects(from offsets: IndexSet, to destination: Int) {
+        projects.move(fromOffsets: offsets, toOffset: destination)
+        save()
+    }
     var running: [UUID: Task<Void, Never>] = [:]
     var approvals: [UUID: [Approval]] = [:]
     var models: [ModelOption] = []
@@ -56,18 +110,30 @@ final class Store {
     private var pendingSave: Task<Void, Never>?
     private let binary: String?
 
-    init(file: URL = URL.applicationSupportDirectory.appending(path: "ATFWork/chats.json"),
+    init(file: URL = Edition.directory.appending(path: "chats.json"),
          binary: String? = Codex.executable) {
         self.file = file
         self.binary = binary
         if FileManager.default.fileExists(atPath: file.path) {
-            do { chats = try JSONDecoder().decode([Chat].self, from: Data(contentsOf: file)) }
+            do {
+                let data = try Data(contentsOf: file)
+                let decoder = JSONDecoder()
+                if let archive = try? decoder.decode(Archive.self, from: data) {
+                    chats = archive.chats
+                    projects = archive.projects
+                } else {
+                    chats = try decoder.decode([Chat].self, from: data)
+                    for chat in chats where !projects.contains(chat.directory) {
+                        projects.append(chat.directory)
+                    }
+                }
+            }
             catch {
                 canWrite = false
                 issue = "无法读取 \(file.path)，已暂停保存以保护历史记录。\n\(error.localizedDescription)"
             }
         }
-        selected = chats.first?.id
+        selected = chats.max { ($0.updatedAt ?? .distantPast) < ($1.updatedAt ?? .distantPast) }?.id
     }
 
     func save() {
@@ -75,7 +141,7 @@ final class Store {
         guard canWrite else { return }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(chats).write(to: file, options: .atomic)
+            try JSONEncoder().encode(Archive(chats: chats, projects: projects)).write(to: file, options: .atomic)
         } catch { issue = "保存失败：\(error.localizedDescription)" }
     }
 
@@ -87,8 +153,46 @@ final class Store {
         }
     }
 
-    func create(_ directory: String) {
-        let chat = Chat(directory: directory)
+    func create(_ directory: String, options: Options? = nil, text: String = "") {
+        let path = URL(fileURLWithPath: directory).standardizedFileURL.path
+        if !projects.contains(path) { projects.append(path) }
+        insert(Chat(directory: path, updatedAt: Date(), options: options, draft: text))
+    }
+
+    private func temporaryPath() throws -> String {
+        let fm = FileManager.default
+        let url = fm.temporaryDirectory.appending(path: "ATFWork-" + UUID().uuidString)
+        try fm.createDirectory(at: url, withIntermediateDirectories: false,
+                               attributes: [.posixPermissions: 0o700])
+        return url.path
+    }
+
+    func createTemporary(options: Options? = nil, text: String = "") {
+        do { insert(Chat(directory: try temporaryPath(), temporary: true, updatedAt: Date(), options: options, draft: text)) }
+        catch { issue = "无法创建临时目录：\(error.localizedDescription)" }
+    }
+
+    func checkDirectory(_ id: UUID?) {
+        guard let chat = chats.first(where: { $0.id == id }), chat.isTemporary,
+              running[chat.id] == nil else { return }
+        var folder: ObjCBool = false
+        if !FileManager.default.fileExists(atPath: chat.directory, isDirectory: &folder) || !folder.boolValue {
+            missingTemporary = chat.id
+        }
+    }
+
+    func restoreTemporary(_ id: UUID) {
+        guard let i = chats.firstIndex(where: { $0.id == id && $0.isTemporary }),
+              running[id] == nil else { return }
+        do {
+            chats[i].directory = try temporaryPath()
+            chats[i].messages.append(Message(kind: .notice, text: "已切换到新的空临时目录。"))
+            missingTemporary = nil
+            save()
+        } catch { issue = "无法创建临时目录：\(error.localizedDescription)" }
+    }
+
+    private func insert(_ chat: Chat) {
         chats.insert(chat, at: 0)
         selected = chat.id
         save()
@@ -99,9 +203,9 @@ final class Store {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
-        panel.prompt = "新建会话"
+        panel.prompt = "选择目录"
         panel.message = "选择 Codex 可以读取和修改的工作目录"
-        if panel.runModal() == .OK, let folder = panel.url { create(folder.path) }
+        if panel.runModal() == .OK, let folder = panel.url { begin(in: folder.path) }
     }
 
     func stop(_ id: UUID) {
@@ -118,6 +222,8 @@ final class Store {
         let options = chats[i].options ?? Options()
         let prompt = chats[i].draft
         guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        checkDirectory(id)
+        guard missingTemporary != id else { return }
         let directory = chats[i].directory, thread = chats[i].thread
         chats[i].draft = ""
         chats[i].messages.append(Message(kind: .user, text: prompt))

@@ -107,3 +107,113 @@ import Foundation
     await restored.running[other]?.value
     #expect(restored.chats[1].messages.last?.kind == .assistant)
 }
+
+@MainActor @Test func projectsAndRecency() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appending(path: "chats.json")
+    let a = "/Users/example/one/project", b = "/Users/example/two/project"
+    let legacy = [Chat(directory: a), Chat(directory: b), Chat(directory: a)]
+    try JSONEncoder().encode(legacy).write(to: file)
+    let store = Store(file: file)
+    #expect(store.projects == [a, b])
+    #expect(store.groupedChats[a]?.map(\.id) == [legacy[0].id, legacy[2].id])
+    store.moveProjects(from: IndexSet(integer: 0), to: 2)
+    store.create(a)
+    #expect(store.groupedChats[a]?.first?.id == store.selected)
+    store.chats[3].messages.append(Message(kind: .user, text: "更新"))
+    store.save()
+    let reopened = Store(file: file)
+    #expect(reopened.projects == [b, a])
+    #expect(reopened.groupedChats[a]?.first?.id == legacy[2].id)
+    #expect(reopened.groupedChats[b]?.count == 1)
+    #expect(reopened.selected == legacy[2].id)
+}
+
+@MainActor @Test func temporaryIsolationAndRecovery() throws {
+    let fm = FileManager.default
+    let file = fm.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? fm.removeItem(at: file) }
+    let store = Store(file: file)
+    store.createTemporary()
+    store.createTemporary()
+    #expect(store.projects.isEmpty)
+    let chats = try #require(store.groupedChats[nil])
+    #expect(Set(chats.map(\.directory)).count == 2)
+    let first = try #require(chats.first)
+    defer { try? fm.removeItem(atPath: chats[1].directory) }
+    store.chats[0].draft = "未发送"
+    store.save()
+    try fm.removeItem(atPath: first.directory)
+    let restored = Store(file: file)
+    restored.send(first.id)
+    #expect(restored.missingTemporary == first.id)
+    #expect(restored.chats[0].draft == "未发送")
+    restored.restoreTemporary(first.id)
+    let path = restored.chats[0].directory
+    defer { try? fm.removeItem(atPath: path) }
+    #expect(path != first.directory)
+    #expect(fm.fileExists(atPath: path))
+    #expect(Store(file: file).chats[0].directory == path)
+}
+
+@Test func independentEditionLocks() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let release = root.appending(path: Edition.name(for: "local.atfwork.mac"))
+    let dev = root.appending(path: Edition.name(for: "local.atfwork.mac.dev"))
+    #expect(release.lastPathComponent == "ATFWork")
+    #expect(dev.lastPathComponent == "ATFWork Dev")
+    do {
+        let first = try #require(try InstanceLock(directory: release))
+        let second = try #require(try InstanceLock(directory: dev))
+        try withExtendedLifetime((first, second)) { () throws -> Void in
+            #expect(try InstanceLock(directory: release) == nil)
+            #expect(try InstanceLock(directory: dev) == nil)
+        }
+    }
+    #expect(try InstanceLock(directory: release) != nil)
+    #expect(try InstanceLock(directory: dev) != nil)
+}
+
+@MainActor @Test func newConversationDraft() async throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    let store = Store(file: root.appending(path: "chats.json"), binary: nil)
+    store.begin()
+    store.pending.text = "  "
+    store.sendFirstMessage()
+    #expect(store.chats.isEmpty)
+    let options = Options(model: "example", effort: "high", automatic: false)
+    store.pending.options = options
+    store.pending.text = "第一条消息"
+    store.begin(in: root.appending(path: "missing").path)
+    store.sendFirstMessage()
+    #expect(store.issue != nil)
+    #expect(store.chats.isEmpty && store.projects.isEmpty)
+    store.begin(in: root.path)
+    #expect(store.selected == nil && store.chats.isEmpty)
+    store.sendFirstMessage()
+    let projectChat = try #require(store.chats.first)
+    #expect(store.selected == projectChat.id)
+    #expect(projectChat.options == options)
+    #expect(projectChat.messages.first?.text == "第一条消息")
+    #expect(store.projects == [root.standardizedFileURL.path])
+    await store.running[projectChat.id]?.value
+    store.begin(in: projectChat.directory)
+    #expect(store.pending.directory == projectChat.directory)
+    #expect(store.pending.text.isEmpty && store.pending.options == nil)
+    store.begin()
+    #expect(store.pending.directory == nil)
+    store.pending.text = "临时消息"
+    store.sendFirstMessage()
+    let temp = try #require(store.chats.first)
+    try #require(temp.isTemporary)
+    defer { try? fm.removeItem(atPath: temp.directory) }
+    #expect(fm.fileExists(atPath: temp.directory))
+    #expect(store.projects.count == 1)
+    await store.running[temp.id]?.value
+}
