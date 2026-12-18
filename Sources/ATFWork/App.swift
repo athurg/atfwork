@@ -318,6 +318,7 @@ struct SidebarResizePolicy: NSViewRepresentable {
 struct Workspace: View {
     @Bindable var store: Store
     @State private var columns: NavigationSplitViewVisibility = .all
+    @State private var dropping = false
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
@@ -376,6 +377,27 @@ struct Workspace: View {
         }
         .background(TitlebarControls(columns: $columns, store: store))
         .frame(minWidth: 730, minHeight: 490)
+        .onDrop(of: [.fileURL, .image], isTargeted: $dropping) { providers in
+            let target = store.selected
+            Task { @MainActor in
+                let input = await DroppedInput.read(providers)
+                store.acceptDrop(input, target: target)
+            }
+            return true
+        }
+        .overlay {
+            if dropping {
+                RoundedRectangle(cornerRadius: 16)
+                    .fill(Color.accentColor.opacity(0.06))
+                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    .padding(6)
+                    .overlay {
+                        Label("松开以添加图片或文件路径", systemImage: "plus.circle")
+                            .padding().background(.regularMaterial, in: Capsule())
+                    }
+                    .allowsHitTesting(false)
+            }
+        }
         .onChange(of: store.selected, initial: true) { store.checkDirectory(store.selected) }
         .alert("临时目录已不可用", isPresented: Binding(
             get: { store.missingTemporary != nil },

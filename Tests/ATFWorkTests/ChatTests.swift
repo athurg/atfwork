@@ -413,6 +413,35 @@ func macPasteboard() throws {
     #expect(label(300, nil) == "暂未提供")
 }
 
+@MainActor @Test func windowDropRouting() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = Store(file: root.appending(path: "chats.json"), binary: nil)
+    let urls = [root.appending(path: "文档 1.txt"), root.appending(path: "two.pdf")]
+    let providers = [
+        NSItemProvider(item: urls[0] as NSURL, typeIdentifier: "public.file-url"),
+        NSItemProvider(item: urls[1].dataRepresentation as NSData, typeIdentifier: "public.file-url")
+    ]
+    var input = await DroppedInput.read(providers)
+    #expect(input.errors.isEmpty)
+    #expect(input.paths == urls.map(\.path))
+    store.acceptDrop(input, target: nil)
+    #expect(store.pending.text == urls.map(\.path).joined(separator: "\n"))
+    store.create(root.path)
+    let target = store.chats[0].id
+    store.chats[0].draft = "检查以下文件"
+    store.create(root.path)
+    let image = Attachment(id: UUID())
+    input.images = [image]
+    store.acceptDrop(input, target: target)
+    #expect(store.chats[0].draft.isEmpty)
+    #expect(store.chats[0].draftImages == nil)
+    #expect(store.chats[1].draft == "检查以下文件\n" + urls.map(\.path).joined(separator: "\n"))
+    #expect(store.chats[1].draftImages == [image])
+    #expect(store.running.isEmpty)
+}
+
 @Test func usagePricingAcrossTurns() throws {
     func counts(_ inputs: Int) -> TokenCounts {
         TokenCounts(inputTokens: inputs, cachedInputTokens: 0, outputTokens: 0,

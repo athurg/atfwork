@@ -42,20 +42,33 @@ struct Composer: NSViewRepresentable {
             return super.validateUserInterfaceItem(item)
         }
 
+        private func acceptsDrop(_ sender: NSDraggingInfo) -> Bool {
+            sender.draggingPasteboard.types?.contains(.fileURL) == true ||
+                !Attachment.sources(sender.draggingPasteboard).isEmpty
+        }
+
         override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-            Attachment.sources(sender.draggingPasteboard).isEmpty ? super.draggingEntered(sender) : .copy
+            acceptsDrop(sender) ? .copy : super.draggingEntered(sender)
         }
 
         override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-            Attachment.sources(sender.draggingPasteboard).isEmpty ? super.draggingUpdated(sender) : .copy
+            acceptsDrop(sender) ? .copy : super.draggingUpdated(sender)
         }
 
         override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
-            !Attachment.sources(sender.draggingPasteboard).isEmpty || super.prepareForDragOperation(sender)
+            acceptsDrop(sender) || super.prepareForDragOperation(sender)
         }
 
         override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-            attach(sender.draggingPasteboard) || super.performDragOperation(sender)
+            if let parent, let urls = sender.draggingPasteboard.pasteboardItems?.compactMap(Attachment.file),
+               !urls.isEmpty {
+                var input = DroppedInput()
+                for url in urls { input.add(url) }
+                input.apply(text: &parent.text, attachments: &parent.images)
+                if !input.errors.isEmpty { parent.error = input.errors.joined(separator: "\n") }
+                return true
+            }
+            return attach(sender.draggingPasteboard) || super.performDragOperation(sender)
         }
 
         override func viewDidMoveToWindow() {
