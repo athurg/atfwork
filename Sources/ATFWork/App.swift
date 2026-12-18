@@ -37,16 +37,29 @@ struct Mark: View {
     }
 }
 
+struct LocalTime {
+    let clock, monthDay, full: String
+
+    init(_ date: Date, timeZone: TimeZone = .current) {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        func part(_ component: Calendar.Component) -> Int { calendar.component(component, from: date) }
+        clock = String(format: "%02d:%02d", part(.hour), part(.minute))
+        monthDay = String(format: "%02d/%02d", part(.month), part(.day))
+        full = String(format: "%04d/", part(.year)) + monthDay + " " + clock + String(format: ":%02d", part(.second))
+    }
+}
+
 extension Quota.Window {
     func resetLabel(now: Date, timeZone: TimeZone = .current) -> String {
         guard let resetsAt else { return "暂未提供" }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = timeZone
         let reset = Date(timeIntervalSince1970: resetsAt)
-        func part(_ component: Calendar.Component) -> Int { calendar.component(component, from: reset) }
-        let clock = String(format: "%02d:%02d", part(.hour), part(.minute))
+        let time = LocalTime(reset, timeZone: timeZone)
         let short = (windowDurationMins ?? 1440) < 1440
-        let absolute = short ? clock : String(format: "%02d/%02d ", part(.month), part(.day)) + clock
+        let weekday = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][calendar.component(.weekday, from: reset) - 1]
+        let absolute = short ? time.clock : "\(time.monthDay) \(weekday) \(time.clock)"
         guard reset > now else { return absolute + "（已到期）" }
         if short {
             let minutes = max(1, Int(ceil((resetsAt - now.timeIntervalSince1970) / 60)))
@@ -76,9 +89,9 @@ struct QuotaRows: View {
             Text(window.label(fallback))
             if showingResetTimes {
                 Text(reset)
-                    .monospacedDigit()
+                    .font(.system(.caption, design: .monospaced))
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.85)
                     .frame(maxWidth: .infinity)
             } else {
                 ProgressView(value: Double(window.remaining), total: 100)
@@ -193,9 +206,9 @@ struct Sidebar: View {
                 Text(chat.title).lineLimit(1)
                 Spacer(minLength: 2)
                 if let date = chat.updatedAt {
-                    Text(date, format: Calendar.current.isDateInToday(date)
-                        ? .dateTime.hour().minute() : .dateTime.month(.twoDigits).day(.twoDigits))
-                        .font(.caption2).foregroundStyle(.secondary).fixedSize()
+                    let time = LocalTime(date)
+                    Text(Calendar.current.isDateInToday(date) ? time.clock : time.monthDay)
+                        .font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary).fixedSize()
                 }
                 if store.approvals[chat.id]?.first != nil {
                     Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
@@ -447,16 +460,16 @@ struct MessageTime: View {
 
     var body: some View {
         if let date = message.timestamp {
+            let time = LocalTime(date)
             HStack(spacing: 7) {
-                Text(date, format: Calendar.current.isDateInToday(date)
-                    ? .dateTime.hour().minute() : .dateTime.month().day().hour().minute())
+                Text(Calendar.current.isDateInToday(date) ? time.clock : time.monthDay + " " + time.clock)
                 if let label = message.elapsedLabel {
                     Text("·")
                     Text(label)
                 }
             }
-            .font(.caption).monospacedDigit().foregroundStyle(.secondary)
-            .help(date.formatted(date: .long, time: .standard))
+            .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
+            .help(Text(time.full).monospaced())
         }
     }
 }
