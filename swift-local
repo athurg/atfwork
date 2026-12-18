@@ -1,0 +1,8 @@
+#!/bin/zsh
+set -eu
+cd "${0:A:h}"
+export CLANG_MODULE_CACHE_PATH="$PWD/.build/cache/modules"
+export SWIFTPM_MODULECACHE_OVERRIDE="$CLANG_MODULE_CACHE_PATH"
+action="$1"
+shift
+swift "$action" --disable-sandbox --cache-path "$PWD/.build/cache" "$@"
