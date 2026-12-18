@@ -58,10 +58,10 @@ import AppKit
         prompt=b["input"][0]["text"]
         if prompt=="again":
             assert b["input"][1]["type"]=="localImage"
-    send(id=4,result={})
+    send(id=4,result=dict(turn=dict(id="current")))
     counts=dict(inputTokens=1000,cachedInputTokens=600,cacheWriteInputTokens=100,outputTokens=100,reasoningOutputTokens=50,totalTokens=1100)
     for _ in range(2):
-        send(method="thread/tokenUsage/updated",params=dict(threadId=token,tokenUsage=dict(last=counts,total=counts)))
+        send(method="thread/tokenUsage/updated",params=dict(threadId=token,turnId="current",tokenUsage=dict(last=counts,total=counts,modelContextWindow=11000)))
     lookup=read()
     assert lookup["method"]=="account/rateLimits/read" and lookup["params"]["threadId"]==token
     if resume:
@@ -71,8 +71,6 @@ import AppKit
         snapshot=dict(primary=dict(usedPercent=10),secondary=dict(usedPercent=100,windowDurationMins=10080))
         send(method="account/rateLimits/updated",params=dict(rateLimits=update))
         send(id=lookup["id"],result=dict(rateLimits=snapshot))
-    if prompt=="wait":
-        read()
     if prompt.startswith("scope"):
         for i in range(2):
             send(method="item/commandExecution/requestApproval",id=i,params=dict(command="pwd",cwd=os.getcwd(),threadId=token,turnId=prompt,itemId=str(i)))
@@ -85,6 +83,11 @@ import AppKit
     send(method="item/started",params=dict(item=item))
     item["aggregatedOutput"]="ok"
     send(method="item/completed",params=dict(item=item))
+    send(method="item/started",params=dict(item=dict(id="1",type="agentMessage",text="")))
+    for part in ["partial", " reply"]:
+        send(method="item/agentMessage/delta",params=dict(itemId="1",delta=part))
+    if prompt=="wait":
+        read()
     send(method="item/completed",params=dict(item=dict(id="1",type="agentMessage",text=("resumed " if resume else "")+prompt)))
     send(method="turn/completed",params=dict(turn=dict(status="completed")))
     """#.write(to: tool, atomically: true, encoding: .utf8)
@@ -135,8 +138,17 @@ import AppKit
     restored.chats[0].draft = "wait"
     let other = restored.chats[0].id
     restored.send(other)
-    try await Task.sleep(for: .milliseconds(120))
+    for _ in 0..<200 {
+        if restored.chats[0].messages.last?.text == "partial reply" { break }
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(restored.chats[0].messages.last?.text == "partial reply")
+    #expect(restored.progress[other]?.status == "正在生成回复…")
+    #expect(restored.progress[other]?.toolCount == 1)
+    #expect(restored.progress[other]?.usage?.totalTokens == 1100)
+    #expect(restored.progress[other]?.context == "上下文约 10%")
     restored.stop(other)
+    #expect(restored.progress[other] == nil)
     #expect(restored.running[other] == nil)
     #expect(restored.chats[0].messages.last?.kind == .notice)
     #expect(restored.chats[0].messages.last?.elapsed != nil)
@@ -626,4 +638,28 @@ func macPasteboard() throws {
     #expect(restored.groupedChats[nil]?.first?.id == temp.id)
     #expect(restored.groupedChats[project.directory] == nil)
     #expect(restored.filters == store.filters)
+}
+
+@Test func turnProgressReplayAndParallelTools() {
+    func counts(_ n: Int) -> TokenCounts {
+        TokenCounts(inputTokens: 80*n, cachedInputTokens: 30*n, outputTokens: 20*n,
+                    reasoningOutputTokens: 5*n, totalTokens: 100*n, cacheWriteInputTokens: 0)
+    }
+    var progress = TurnProgress(baseline: counts(1))
+    progress.update(TokenReport(total: counts(4), last: counts(1)), replay: true)
+    #expect(progress.usage == nil)
+    #expect(progress.context == nil)
+    for n in [5, 6, 6, 5] {
+        progress.update(TokenReport(total: counts(n), last: counts(1), modelContextWindow: 500), replay: false)
+    }
+    #expect(progress.usage == counts(2))
+    #expect(progress.context == "上下文约 20%")
+    progress.change("a", label: "搜索", tool: true)
+    progress.change("b", label: "命令", tool: true)
+    progress.change("review", label: "审批", tool: false)
+    progress.change("b", label: nil, tool: true)
+    #expect(progress.status == "审批")
+    progress.change("review", label: nil, tool: false)
+    #expect(progress.status == "搜索")
+    #expect(progress.toolCount == 2)
 }

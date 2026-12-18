@@ -7,7 +7,9 @@ enum ToolKind: String, Codable, Sendable {
 enum Event: Equatable, Sendable {
     case thread(String), reply(String, String), activity(String, String, String, ToolKind = .tool)
     case quota(Quota?)
-    case usage(TokenReport, String)
+    case usage(TokenReport, String, replay: Bool)
+    case phase(String, String?, tool: Bool)
+    case delta(String, String)
     case failure(String), complete
 
     case approval(Approval), models([ModelOption], String?, String?)
@@ -181,6 +183,7 @@ private struct Session {
     var models: [ModelOption] = []
     var latestQuota: Quota?
     var activeModel: String?
+    var turnID: String?
     var pendingUsage: TokenReport?
     var patches: [String: [JSON]] = [:]
 
@@ -216,12 +219,20 @@ private struct Session {
             }
             if let source = p["threadId"] as? String, source != thread { return false }
             switch method {
+            case "turn/started":
+                turnID = (p["turn"] as? JSON)?["id"] as? String
+            case "item/agentMessage/delta":
+                if let id = p["itemId"] as? String, let text = p["delta"] as? String, !text.isEmpty {
+                    stream.yield(.delta(id, text))
+                }
             case "thread/tokenUsage/updated":
                 if let usage = p["tokenUsage"] as? JSON,
                    let data = try? JSONSerialization.data(withJSONObject: usage),
                    let report = try? JSONDecoder().decode(TokenReport.self, from: data) {
                     if let activeModel {
-                        stream.yield(.usage(report, activeModel))
+                        let source = p["turnId"] as? String
+                        if let turnID, let source, source != turnID { return false }
+                        stream.yield(.usage(report, activeModel, replay: turnID == nil && source != nil))
                     } else {
                         // Resume may replay the cumulative usage before returning the model.
                         pendingUsage = report
@@ -234,6 +245,25 @@ private struct Session {
                 }
             case "item/started", "item/completed":
                 if let item = p["item"] as? JSON, let event = Event.item(item) {
+                    let started = method == "item/started"
+                    switch event {
+                    case let .activity(id, name, _, kind):
+                        let label: String
+                        switch kind {
+                        case .command: label = "正在执行命令…"
+                        case .files:
+                            let path = (item["changes"] as? [JSON])?.first?["path"] as? String
+                            label = "正在修改 " + (path.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "文件") + "…"
+                        case .search: label = "正在搜索网页…"
+                        case .tool: label = "正在调用 " + name + "…"
+                        case .review: label = "正在审核操作…"
+                        }
+                        stream.yield(.phase(id, started ? label : nil, tool: true))
+                    case let .reply(id, _):
+                        stream.yield(.phase(id, started ? "正在生成回复…" : nil, tool: false))
+                        if started { return false }
+                    default: break
+                    }
                     if case let .activity(key, _, _, _) = event, item["type"] as? String == "fileChange" {
                         let changes = item["changes"] as? [JSON] ?? []
                         patches[key] = changes
@@ -242,6 +272,7 @@ private struct Session {
                 }
             case "item/autoApprovalReview/started", "item/autoApprovalReview/completed":
                 if let id = p["reviewId"] as? String {
+                    stream.yield(.phase("review-"+id, method.hasSuffix("/started") ? "正在审核操作…" : nil, tool: false))
                     let review = p["review"] as? JSON ?? [:]
                     stream.yield(.activity("review-"+id, "自动审批 · "+(review["status"] as? String ?? "审核中"),
                                            review["rationale"] as? String ?? "", .review))
@@ -293,6 +324,8 @@ private struct Session {
             } else {
                 try send("config/read", 6, ["cwd": directory, "includeLayers": false])
             }
+        case 4:
+            if let turn = result["turn"] as? JSON { turnID = turn["id"] as? String }
         case 3:
             guard let key = (result["thread"] as? JSON)?["id"] as? String, let prompt else {
                 stream.yield(.failure("未收到 Codex 会话 ID"))
@@ -301,7 +334,7 @@ private struct Session {
             let model = result["model"] as? String ?? options.model ?? ""
             activeModel = model
             if let pendingUsage {
-                stream.yield(.usage(pendingUsage, model))
+                stream.yield(.usage(pendingUsage, model, replay: true))
                 self.pendingUsage = nil
             }
             thread = key

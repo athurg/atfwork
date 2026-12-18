@@ -8,6 +8,7 @@ struct TokenCounts: Codable, Equatable, Sendable {
 
 struct TokenReport: Decodable, Equatable, Sendable {
     let total, last: TokenCounts
+    var modelContextWindow: Int? = nil
 }
 
 struct SessionUsage: Codable, Equatable, Sendable {

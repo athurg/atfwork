@@ -744,6 +744,7 @@ struct Conversation: View {
     @Binding var chat: Chat
     let store: Store
     var busy: Bool { store.running[chat.id] != nil }
+    @State private var followingReply = true
     var body: some View {
         VStack(spacing: 0) {
             if chat.messages.isEmpty {
@@ -769,18 +770,23 @@ struct Conversation: View {
                                     MessageRow(message: block.first, directory: chat.directory)
                                 }
                             }
-                            if busy {
-                                HStack {
-                                    ProgressView().controlSize(.small)
-                                    Text(store.approvals[chat.id]?.first == nil ? "Codex 正在处理…" : "等待批准…").foregroundStyle(.secondary)
-                                }
+                            if busy, let progress = store.progress[chat.id] {
+                                TurnStatus(progress: progress, waiting: store.approvals[chat.id]?.first != nil)
                             }
                             Color.clear.frame(height: 1).id("bottom")
+                                .onGeometryChange(for: Bool.self) { proxy in
+                                    guard let viewport = proxy.bounds(of: .scrollView) else { return true }
+                                    return viewport.maxY >= -48
+                                } action: { followingReply = $0 }
+                                .onDisappear { followingReply = false }
                         }
                         .frame(maxWidth: 800).padding(26).frame(maxWidth: .infinity)
                     }
                     .defaultScrollAnchor(.bottom)
                     .onChange(of: chat.messages.count) { reader.scrollTo("bottom", anchor: .bottom) }
+                    .onChange(of: chat.messages.last?.text.utf8.count) {
+                        if followingReply, busy, chat.messages.last?.kind == .assistant { reader.scrollTo("bottom", anchor: .bottom) }
+                    }
                     .onChange(of: busy) { reader.scrollTo("bottom", anchor: .bottom) }
                 }
             }

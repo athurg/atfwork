@@ -161,6 +161,7 @@ final class Store {
         projects.move(fromOffsets: offsets, toOffset: destination)
         save()
     }
+    var progress: [UUID: TurnProgress] = [:]
     var running: [UUID: Task<Void, Never>] = [:]
     var approvals: [UUID: [Approval]] = [:]
     var quota: Quota?
@@ -408,6 +409,7 @@ final class Store {
               let i = chats.firstIndex(where: { $0.id == id }) else { return }
         approvals[id] = nil
         turnGrants[id] = nil
+        progress[id] = nil
         task.cancel()
         chats[i].messages.append(Message(kind: .notice, text: "已停止。已执行的操作可能仍然生效。"))
         chats[i].finishTurn()
@@ -428,6 +430,7 @@ final class Store {
         chats[i].draftImages = nil
         chats[i].messages.append(Message(kind: .user, text: prompt, images: images))
         save()
+        progress[id] = TurnProgress(baseline: chats[i].usage?.total)
         running[id] = Task {
             guard !Task.isCancelled else { return }
             var items: [String: Int] = [:]
@@ -436,7 +439,20 @@ final class Store {
                 guard !Task.isCancelled, let index = chats.firstIndex(where: { $0.id == id }) else { return }
                 switch event {
                 case .approval(let request): enqueue(id, request)
-                case .usage(let report, let model):
+                case let .phase(key, label, tool):
+                    progress[id]?.change(key, label: label, tool: tool)
+                    continue
+                case let .delta(key, text):
+                    if let position = items[key] {
+                        chats[index].messages[position].text.append(text)
+                    } else {
+                        progress[id]?.change(key, label: "正在生成回复…", tool: false)
+                        items[key] = chats[index].messages.count
+                        chats[index].messages.append(Message(kind: .assistant, text: text))
+                    }
+                    continue
+                case .usage(let report, let model, let replay):
+                    progress[id]?.update(report, replay: replay)
                     let previous = chats[index].usage
                     chats[index].usage = SessionUsage.update(previous, report: report, model: model)
                     scheduleSave()
@@ -485,6 +501,7 @@ final class Store {
             if !Task.isCancelled {
                 approvals[id] = nil
                 turnGrants[id] = nil
+                progress[id] = nil
                 running[id] = nil
                 reconcileSelection()
             }
