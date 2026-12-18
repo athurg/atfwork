@@ -245,6 +245,76 @@ struct Sidebar: View {
     }
 }
 
+// Own divider drags so AppKit never enters its interactive collapse mode.
+struct SidebarResizePolicy: NSViewRepresentable {
+    static let minimum: CGFloat = 260
+    static let maximum: CGFloat = 360
+
+    final class Anchor: NSView {
+        private var monitor: Any?
+        private weak var split: NSSplitView?
+        private var grabOffset: CGFloat?
+
+        override func viewWillMove(toWindow next: NSWindow?) {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            grabOffset = nil
+            super.viewWillMove(toWindow: next)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil else { return }
+            apply()
+            monitor = NSEvent.addLocalMonitorForEvents(
+                matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
+            ) { [weak self] event in
+                guard let self, let window = self.window, event.window === window else { return event }
+                return self.handle(event.type, at: event.locationInWindow) ? nil : event
+            }
+        }
+
+        func handle(_ type: NSEvent.EventType, at location: NSPoint) -> Bool {
+            if type == .leftMouseDown { grabOffset = nil }
+            guard let split,
+                  let sidebar = split.arrangedSubviews.first else { return false }
+            let point = split.convert(location, from: nil)
+            if type == .leftMouseDown {
+                let offset = point.x - sidebar.frame.maxX
+                guard !sidebar.isHidden, sidebar.frame.width > 0, split.bounds.contains(point),
+                      offset >= -5, offset <= split.dividerThickness + 5 else { return false }
+                grabOffset = offset
+                return true
+            }
+            guard let grabOffset else { return false }
+            if type == .leftMouseUp {
+                self.grabOffset = nil
+            } else {
+                let width = min(SidebarResizePolicy.maximum, max(SidebarResizePolicy.minimum, point.x - grabOffset))
+                split.setPosition(width, ofDividerAt: 0)
+            }
+            return true
+        }
+
+        func apply() {
+            var ancestor = superview
+            while let view = ancestor {
+                if let split = view as? NSSplitView,
+                   let controller = split.delegate as? NSSplitViewController,
+                   let sidebar = controller.splitViewItems.first, sidebar.behavior == .sidebar {
+                    self.split = split
+                    if sidebar.canCollapse { sidebar.canCollapse = false }
+                    return
+                }
+                ancestor = view.superview
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ view: Anchor, context: Context) { view.apply() }
+}
+
 struct Workspace: View {
     @Bindable var store: Store
     @State private var columns: NavigationSplitViewVisibility = .all
@@ -252,8 +322,9 @@ struct Workspace: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
             Sidebar(store: store)
+                .background(SidebarResizePolicy())
                 .toolbar(removing: .sidebarToggle)
-                .navigationSplitViewColumnWidth(min: 260, ideal: 270, max: 360)
+                .navigationSplitViewColumnWidth(min: SidebarResizePolicy.minimum, ideal: 270, max: SidebarResizePolicy.maximum)
         } detail: {
             Group {
                 if let i = store.chats.firstIndex(where: { $0.id == store.selected }) {
