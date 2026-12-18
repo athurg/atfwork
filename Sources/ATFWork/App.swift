@@ -8,6 +8,7 @@ struct ATFWorkApp: App {
         Window(Edition.name, id: "main") {
             Workspace(store: store)
                 .task { await store.loadModels() }
+                .task { await store.refreshQuota() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     for id in Array(store.running.keys) { store.stop(id) }
                     store.save()
@@ -68,12 +69,53 @@ struct Sidebar: View {
                 .onMove { store.moveProjects(from: $0, to: $1) }
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                Divider()
+                HStack {
+                    Text("订阅剩余额度")
+                    Spacer()
+                    Button {
+                        Task { await store.refreshQuota() }
+                    } label: {
+                        Label("刷新额度", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
+                    }
+                    .help("刷新额度")
+                    .disabled(store.refreshingQuota)
+                }
+                .foregroundStyle(.secondary)
+                if let quota = store.quota {
+                    if let window = quota.primary { quotaRow(window, "主额度") }
+                    if let window = quota.secondary { quotaRow(window, "次额度") }
+                } else {
+                    Text(store.refreshingQuota ? "正在查询…" : "暂时无法获取额度")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .font(.caption)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 12)
+            .background(.bar)
+        }
         .buttonStyle(.borderless)
         .onChange(of: store.selected) {
             if let chat = store.chats.first(where: { $0.id == store.selected }) {
                 collapsed.remove(chat.directory)
             }
         }
+    }
+
+    private func quotaRow(_ window: Quota.Window, _ fallback: String) -> some View {
+        HStack {
+            Text(window.label(fallback))
+            ProgressView(value: Double(window.remaining), total: 100)
+                .progressViewStyle(.linear)
+                .controlSize(.small)
+            Text("\(window.remaining)%").monospacedDigit()
+        }
+        .help(window.resetsAt.map {
+            "重置时间 " + Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .shortened)
+        } ?? "账号剩余额度")
     }
 
     private func projectLabel(_ path: String) -> some View {
@@ -271,7 +313,13 @@ struct Conversation: View {
                 ScrollViewReader { reader in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 20) {
-                            ForEach(chat.messages) { message in MessageRow(message: message, directory: chat.directory) }
+                            ForEach(TranscriptBlock.group(chat.messages)) { block in
+                                if block.first.kind == .activity {
+                                    ToolGroup(block: block, active: busy && block.items.last?.id == chat.messages.last?.id)
+                                } else {
+                                    MessageRow(message: block.first, directory: chat.directory)
+                                }
+                            }
                             if busy {
                                 HStack {
                                     ProgressView().controlSize(.small)
@@ -325,6 +373,7 @@ struct Conversation: View {
 struct MessageRow: View {
     let message: Message
     let directory: String
+    @State private var hovering = false
     var body: some View {
         Group {
             switch message.kind {
@@ -332,24 +381,23 @@ struct MessageRow: View {
                 VStack(alignment: .leading, spacing: 7) {
                     Thumbnails(images: message.images ?? [])
                     if !message.text.isEmpty { MarkdownView(message.text, directory: directory) }
-                }.padding(.horizontal, 15).padding(.vertical, 11)
-                    .background(Color.accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 16))
-                    .padding(.leading, 44).frame(maxWidth: .infinity, alignment: .trailing)
+                }.fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 15).padding(.vertical, 11)
+                    .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 21))
+                    .frame(maxWidth: 560, alignment: .trailing).padding(.leading, 44)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             case .assistant:
-                VStack(alignment: .leading, spacing: 9) {
-                    HStack {
-                        Label("Codex", systemImage: "chevron.right.2").font(.headline)
-                        CopyButton(text: message.text)
+                MarkdownView(message.text, directory: directory)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.trailing, 22)
+                    .overlay(alignment: .topTrailing) {
+                        CopyButton(text: message.text).opacity(hovering ? 1 : 0)
                     }
-                    MarkdownView(message.text, directory: directory)
-                }
+                    .onHover { hovering = $0 }
+                    .contextMenu { Button("复制回复") { copyText(message.text) } }
             case .activity:
-                DisclosureGroup {
-                    Text(message.text + "\n" + message.detail).font(.system(.callout, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(8)
-                } label: {
-                    Label(message.text, systemImage: "terminal").lineLimit(1).truncationMode(.middle)
-                }.foregroundStyle(.secondary)
+                EmptyView()
             case .notice:
                 Label(message.text, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
             }
@@ -357,13 +405,17 @@ struct MessageRow: View {
     }
 }
 
+private func copyText(_ text: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+}
+
 struct CopyButton: View {
     let text: String
     @State private var copied = false
     var body: some View {
         Button {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text, forType: .string)
+            copyText(text)
             copied = true
             Task {
                 try? await Task.sleep(for: .seconds(1))

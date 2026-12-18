@@ -23,6 +23,10 @@ import AppKit
     send(id=1,result={})
     assert read()["method"]=="initialized"
     r=read()
+    if r["method"]=="account/rateLimits/read":
+        assert "threadId" not in r["params"]
+        send(id=r["id"],result=dict(rateLimits=dict(primary=dict(usedPercent=15,windowDurationMins=300))))
+        sys.exit()
     if r["method"]=="model/list":
         send(id=2,result={"data":[dict(model="test",displayName="Test",isDefault=True,defaultReasoningEffort="low",supportedReasoningEfforts=[dict(reasoningEffort="high")])]})
         sys.exit()
@@ -49,6 +53,15 @@ import AppKit
         if prompt=="again":
             assert b["input"][1]["type"]=="localImage"
     send(id=4,result={})
+    lookup=read()
+    assert lookup["method"]=="account/rateLimits/read" and lookup["params"]["threadId"]==token
+    if resume:
+        send(id=lookup["id"],error=dict(message="unsupported"))
+    else:
+        update=dict(limitId="codex",primary=dict(usedPercent=23,windowDurationMins=300))
+        snapshot=dict(primary=dict(usedPercent=10),secondary=dict(usedPercent=100,windowDurationMins=10080))
+        send(method="account/rateLimits/updated",params=dict(rateLimits=update))
+        send(id=lookup["id"],result=dict(rateLimits=snapshot))
     if prompt=="wait":
         read()
     if prompt=="approve":
@@ -64,15 +77,23 @@ import AppKit
     """#.write(to: tool, atomically: true, encoding: .utf8)
     try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
     let store = Store(file: file, binary: tool.path)
+    await store.refreshQuota()
+    #expect(store.quota?.primary?.remaining == 85)
+    #expect(!store.refreshingQuota)
+    #expect(store.chats.isEmpty)
     for folder in folders {
         store.create(folder.path)
         store.chats[0].draft = folder.lastPathComponent
         store.send(store.chats[0].id)
     }
     for job in Array(store.running.values) { await job.value }
+    #expect(store.quota?.primary?.remaining == 77)
+    #expect(store.quota?.secondary?.remaining == 0)
+    #expect(store.quota?.secondary?.label("") == "7 天")
     for chat in store.chats {
         #expect(chat.thread == chat.folder)
         #expect(chat.messages.count == 3)
+        #expect(chat.messages[1].tool == .command)
         #expect(chat.messages.last?.text == chat.folder)
         #expect(chat.messages.last?.kind == .assistant)
     }
@@ -314,4 +335,20 @@ func macPasteboard() throws {
     #expect(app.lastPathComponent == "ATFWork Dev.app")
     #expect(MarkdownView("正文 " + source).blocks.first?.standaloneFile == nil)
     #expect(MarkdownView("[网页](https://example.org)").blocks.first?.standaloneFile == nil)
+}
+
+@Test func toolGroupsKeepOrderAndIdentity() throws {
+    let legacy = try JSONDecoder().decode(Message.self, from: Data("""
+    {"id":"00000000-0000-0000-0000-000000000001","kind":"activity","text":"ls","detail":" · 退出码 0"}
+    """.utf8))
+    let command = Message(kind: .activity, text: "pwd", tool: .command)
+    let reply = Message(kind: .assistant, text: "下一步")
+    let search = Message(kind: .activity, text: "搜索", tool: .search)
+    let files = Message(kind: .activity, text: "文件变更", tool: .files)
+    let blocks = TranscriptBlock.group([legacy, command, reply, search, files])
+    #expect(blocks.map(\.id) == [legacy.id, reply.id, search.id])
+    #expect(blocks.map { $0.items.count } == [2, 1, 2])
+    #expect(blocks.first?.commandsOnly == true)
+    #expect(blocks.last?.commandsOnly == false)
+    #expect(TranscriptBlock.group([]).isEmpty)
 }

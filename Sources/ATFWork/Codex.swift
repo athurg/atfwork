@@ -1,7 +1,12 @@
 import Foundation
 
+enum ToolKind: String, Codable, Sendable {
+    case command, files, search, review, tool
+}
+
 enum Event: Equatable, Sendable {
-    case thread(String), reply(String, String), activity(String, String, String)
+    case thread(String), reply(String, String), activity(String, String, String, ToolKind = .tool)
+    case quota(Quota?)
     case failure(String), complete
 
     case approval(Approval), models([ModelOption])
@@ -15,20 +20,54 @@ enum Event: Equatable, Sendable {
             let command = item["command"] as? String ?? "命令"
             let output = item["aggregatedOutput"] as? String ?? ""
             let code = (item["exitCode"] as? Int).map { " · 退出码 \($0)" } ?? ""
-            return .activity(id, command, String(output.prefix(32000)) + code)
+            return .activity(id, command, String(output.prefix(32000)) + code, .command)
         case "fileChange":
             let files = item["changes"] as? [[String: Any]] ?? []
             return .activity(id, "文件变更 · " + status,
-                files.map { "\(($0["kind"] as? JSON)?["type"] ?? "")  \($0["path"] ?? "")" }.joined(separator: "\n"))
+                files.map { "\(($0["kind"] as? JSON)?["type"] ?? "")  \($0["path"] ?? "")" }.joined(separator: "\n"), .files)
         case "mcpToolCall", "dynamicToolCall":
             return .activity(id, item["tool"] as? String ?? "工具调用", status)
-        case "webSearch": return .activity(id, "搜索", item["query"] as? String ?? "")
+        case "webSearch": return .activity(id, "搜索", item["query"] as? String ?? "", .search)
         default: return nil
         }
     }
 }
 
 typealias JSON = [String: Any]
+
+struct Quota: Decodable, Equatable, Sendable {
+    struct Window: Decodable, Equatable, Sendable {
+        let usedPercent: Int
+        let windowDurationMins: Int?
+        let resetsAt: TimeInterval?
+
+        var remaining: Int { 100 - min(100, max(0, usedPercent)) }
+
+        func label(_ fallback: String) -> String {
+            guard let minutes = windowDurationMins, minutes > 0 else { return fallback }
+            if minutes % 1440 == 0 { return "\(minutes / 1440) 天" }
+            if minutes % 60 == 0 { return "\(minutes / 60) 小时" }
+            return "\(minutes) 分钟"
+        }
+    }
+
+    var primary: Window?
+    var secondary: Window?
+
+    func fillingMissing(from previous: Quota?) -> Quota {
+        Quota(primary: primary ?? previous?.primary, secondary: secondary ?? previous?.secondary)
+    }
+
+    static func parse(_ payload: JSON) -> Quota? {
+        let buckets = payload["rateLimitsByLimitId"] as? JSON
+        guard let value = (buckets?["codex"] ?? payload["rateLimits"]) as? JSON,
+              (value["limitId"] as? String ?? "codex") == "codex",
+              let data = try? JSONSerialization.data(withJSONObject: value),
+              let quota = try? JSONDecoder().decode(Self.self, from: data),
+              quota.primary != nil || quota.secondary != nil else { return nil }
+        return quota
+    }
+}
 
 struct ModelOption: Codable, Sendable, Equatable, Identifiable {
     struct Level: Codable, Sendable, Equatable { let reasoningEffort: String }
@@ -64,7 +103,7 @@ struct Codex {
     }
 
     static func run(directory: String, thread: String?, prompt: String?, images: [Attachment] = [], options: Options = Options(),
-                    binary: String? = executable) -> AsyncStream<Event> {
+                    quotaOnly: Bool = false, binary: String? = executable) -> AsyncStream<Event> {
         AsyncStream { stream in
             guard let binary else {
                 stream.yield(.failure("找不到 codex，请先安装 Codex CLI。"))
@@ -91,6 +130,9 @@ struct Codex {
             stream.onTermination = { _ in
                 if process.isRunning { process.terminate() }
             }
+            if quotaOnly {
+                DispatchQueue.global().asyncAfter(deadline: .now() + 15) { stream.finish() }
+            }
             DispatchQueue.global().async {
                 _ = errors.fileHandleForReading.readDataToEndOfFile()
             }
@@ -100,7 +142,7 @@ struct Codex {
                     stream.finish()
                 }
                 var rpc = Session(directory: directory, thread: thread, prompt: prompt, images: images,
-                                  options: options, writer: input.fileHandleForWriting, stream: stream)
+                                  options: options, quotaOnly: quotaOnly, writer: input.fileHandleForWriting, stream: stream)
                 do {
                     try rpc.start()
                     var buffer = Data()
@@ -132,9 +174,11 @@ private struct Session {
     let prompt: String?
     let images: [Attachment]
     let options: Options
+    let quotaOnly: Bool
     let writer: FileHandle
     let stream: AsyncStream<Event>.Continuation
     var models: [ModelOption] = []
+    var latestQuota: Quota?
     var patches: [String: String] = [:]
 
     func send(_ method: String, _ id: Int?, _ params: JSON) throws {
@@ -169,9 +213,14 @@ private struct Session {
             }
             if let source = p["threadId"] as? String, source != thread { return false }
             switch method {
+            case "account/rateLimits/updated":
+                if let update = Quota.parse(p) {
+                    latestQuota = update.fillingMissing(from: latestQuota)
+                    stream.yield(.quota(latestQuota))
+                }
             case "item/started", "item/completed":
                 if let item = p["item"] as? JSON, let event = Event.item(item) {
-                    if case let .activity(key, _, detail) = event, item["type"] as? String == "fileChange" {
+                    if case let .activity(key, _, detail, _) = event, item["type"] as? String == "fileChange" {
                         let changes = item["changes"] as? [JSON] ?? []
                         patches[key] = detail + "\n" + changes.compactMap { $0["diff"] as? String }.joined(separator: "\n")
                     }
@@ -181,7 +230,7 @@ private struct Session {
                 if let id = p["reviewId"] as? String {
                     let review = p["review"] as? JSON ?? [:]
                     stream.yield(.activity("review-"+id, "自动审批 · "+(review["status"] as? String ?? "审核中"),
-                                           review["rationale"] as? String ?? ""))
+                                           review["rationale"] as? String ?? "", .review))
                 }
             case "turn/completed":
                 let turn = p["turn"] as? JSON ?? [:]
@@ -193,6 +242,13 @@ private struct Session {
             }
             return false
         }
+        // A slow or unsupported quota lookup must never interrupt a turn.
+        if obj["id"] as? Int == 5 {
+            let snapshot = Quota.parse(obj["result"] as? JSON ?? [:])
+            latestQuota = latestQuota?.fillingMissing(from: snapshot) ?? snapshot
+            stream.yield(.quota(latestQuota))
+            return quotaOnly
+        }
         if let error = obj["error"] as? JSON {
             stream.yield(.failure(error["message"] as? String ?? "Codex 请求失败"))
             return true
@@ -201,7 +257,9 @@ private struct Session {
         switch obj["id"] as? Int {
         case 1:
             try send("initialized", nil, [:])
-            if prompt == nil {
+            if quotaOnly {
+                try send("account/rateLimits/read", 5, ["excludeResetCreditDetails": true])
+            } else if prompt == nil {
                 try send("model/list", 2, [:])
             } else {
                 var params = settings
@@ -230,6 +288,7 @@ private struct Session {
             params["input"] = inputs
             params["effort"] = options.effort
             try send("turn/start", 4, params)
+            try send("account/rateLimits/read", 5, ["threadId": key, "excludeResetCreditDetails": true])
         default: break
         }
         return false

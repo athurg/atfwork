@@ -6,6 +6,7 @@ struct Message: Identifiable, Codable {
     var kind: Kind
     var text: String
     var detail = ""
+    var tool: ToolKind?
     var images: [Attachment]?
 }
 
@@ -87,6 +88,24 @@ final class Store {
     }
     var running: [UUID: Task<Void, Never>] = [:]
     var approvals: [UUID: [Approval]] = [:]
+    var quota: Quota?
+    var refreshingQuota = false
+    private var quotaRevision = 0
+
+    func refreshQuota() async {
+        guard !refreshingQuota else { return }
+        refreshingQuota = true
+        defer { refreshingQuota = false }
+        let revision = quotaRevision
+        var snapshot: Quota?
+        for await event in Codex.run(directory: NSHomeDirectory(), thread: nil, prompt: nil,
+                                     quotaOnly: true, binary: binary) {
+            if case .quota(let value) = event { snapshot = value }
+        }
+        // A conversation may already have received fresher data.
+        if revision == quotaRevision && !Task.isCancelled { quota = snapshot }
+    }
+
     var models: [ModelOption] = []
     var modelError: String?
 
@@ -256,6 +275,12 @@ final class Store {
                 guard !Task.isCancelled, let index = chats.firstIndex(where: { $0.id == id }) else { return }
                 switch event {
                 case .approval(let request): approvals[id, default: []].append(request)
+                case .quota(let update):
+                    if let update {
+                        quotaRevision += 1
+                        quota = update
+                    }
+                    continue
                 case .models: break
                 case .thread(let key): chats[index].thread = key
                 case .failure(let error):
@@ -268,9 +293,9 @@ final class Store {
                 case .activity, .reply:
                     let key: String
                     var message: Message
-                    if case let .activity(k, text, detail) = event {
+                    if case let .activity(k, text, detail, tool) = event {
                         key = k
-                        message = Message(kind: .activity, text: text, detail: detail)
+                        message = Message(kind: .activity, text: text, detail: detail, tool: tool)
                     } else if case let .reply(k, text) = event {
                         key = k
                         message = Message(kind: .assistant, text: text)
