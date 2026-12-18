@@ -23,6 +23,7 @@ struct Message: Identifiable, Codable {
 struct Chat: Identifiable, Codable {
     var id = UUID()
     var directory: String
+    var archived: Bool?
     var temporary: Bool?
     var updatedAt: Date?
     var isTemporary: Bool { temporary == true }
@@ -54,7 +55,24 @@ struct NewChatDraft {
     var images: [Attachment]?
 }
 
+struct ChatFilter: Codable, Equatable {
+    var includeArchived = false
+    var days = 0
+
+    func cutoff(at now: Date, calendar: Calendar = .current) -> Date? {
+        guard days > 0 else { return nil }
+        return calendar.date(byAdding: .day, value: 1 - days, to: calendar.startOfDay(for: now))
+    }
+}
+
+struct ChatFilters: Codable, Equatable {
+    var temporary = ChatFilter()
+    var projects = ChatFilter()
+}
+
 private struct Archive: Codable {
+    var filters: ChatFilters?
+    var filter: ChatFilter?
     var chats: [Chat]
     var projects: [String]
 }
@@ -92,9 +110,50 @@ final class Store {
 
     var missingTemporary: UUID?
 
-    // Keep storage indices stable while views sort by message activity.
+    private var savedFilters = ChatFilters()
+    var filters: ChatFilters {
+        get { savedFilters }
+        set {
+            guard newValue != savedFilters else { return }
+            savedFilters = newValue
+            reconcileSelection()
+            save()
+        }
+    }
+
+    private var today = Date()
+
+    func refreshDay() {
+        today = Date()
+        reconcileSelection()
+    }
+
+    private var visibleChats: [Chat] {
+        let temporaryCutoff = filters.temporary.cutoff(at: today)
+        let projectCutoff = filters.projects.cutoff(at: today)
+        return chats.filter { chat in
+            if running[chat.id] != nil { return true }
+            let filter = chat.isTemporary ? filters.temporary : filters.projects
+            if !filter.includeArchived && chat.archived == true { return false }
+            guard let cutoff = chat.isTemporary ? temporaryCutoff : projectCutoff else { return true }
+            return (chat.updatedAt ?? .distantPast) >= cutoff
+        }
+    }
+
+    private func reconcileSelection() {
+        guard let selected else { return }
+        let visible = visibleChats
+        if !visible.contains(where: { $0.id == selected }) {
+            self.selected = mostRecent(visible)
+        }
+    }
+
+    private func mostRecent(_ list: [Chat]) -> UUID? {
+        list.max { ($0.updatedAt ?? .distantPast) < ($1.updatedAt ?? .distantPast) }?.id
+    }
+
     var groupedChats: [String?: [Chat]] {
-        let recent = chats.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+        let recent = visibleChats.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
         return Dictionary(grouping: recent) { $0.isTemporary ? nil : $0.directory }
     }
 
@@ -210,6 +269,8 @@ final class Store {
                 if let archive = try? decoder.decode(Archive.self, from: data) {
                     chats = archive.chats
                     projects = archive.projects
+                    let previous = archive.filter ?? ChatFilter()
+                    savedFilters = archive.filters ?? ChatFilters(temporary: previous, projects: previous)
                 } else {
                     chats = try decoder.decode([Chat].self, from: data)
                     for chat in chats where !projects.contains(chat.directory) {
@@ -222,16 +283,47 @@ final class Store {
                 issue = "无法读取 \(file.path)，已暂停保存以保护历史记录。\n\(error.localizedDescription)"
             }
         }
-        selected = chats.max { ($0.updatedAt ?? .distantPast) < ($1.updatedAt ?? .distantPast) }?.id
+        selected = mostRecent(visibleChats)
     }
 
-    func save() {
-        pendingSave?.cancel()
-        guard canWrite else { return }
+    func setArchived(_ archived: Bool, for id: UUID) {
+        guard running[id] == nil, let i = chats.firstIndex(where: { $0.id == id }) else { return }
+        var updated = chats
+        updated[i].archived = archived
+        guard persist(updated) else { return }
+        chats = updated
+        reconcileSelection()
+    }
+
+    func deleteChat(_ id: UUID) {
+        guard running[id] == nil, let i = chats.firstIndex(where: { $0.id == id }) else { return }
+        var updated = chats
+        let removed = updated.remove(at: i)
+        guard persist(updated) else { return }
+        chats = updated
+        clearGrants(id)
+        approvals[id] = nil
+        if missingTemporary == id { missingTemporary = nil }
+        reconcileSelection()
+        for image in (removed.draftImages ?? []) + removed.messages.flatMap({ $0.images ?? [] }) {
+            discardIfUnused(image)
+        }
+    }
+
+    func save() { _ = persist(chats) }
+
+    private func persist(_ snapshot: [Chat]) -> Bool {
+        guard canWrite else { return false }
         do {
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(Archive(chats: chats, projects: projects)).write(to: file, options: .atomic)
-        } catch { issue = "保存失败：\(error.localizedDescription)" }
+            let archive = Archive(filters: filters, chats: snapshot, projects: projects)
+            try JSONEncoder().encode(archive).write(to: file, options: .atomic)
+            pendingSave?.cancel()
+            return true
+        } catch {
+            issue = "保存失败：\(error.localizedDescription)"
+            return false
+        }
     }
 
     func discardIfUnused(_ image: Attachment) {
@@ -319,6 +411,7 @@ final class Store {
         task.cancel()
         chats[i].messages.append(Message(kind: .notice, text: "已停止。已执行的操作可能仍然生效。"))
         chats[i].finishTurn()
+        reconcileSelection()
         save()
     }
 
@@ -393,6 +486,7 @@ final class Store {
                 approvals[id] = nil
                 turnGrants[id] = nil
                 running[id] = nil
+                reconcileSelection()
             }
         }
     }

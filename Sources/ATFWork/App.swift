@@ -110,17 +110,101 @@ struct Sidebar: View {
     @State private var showingResetTimes = false
     @State private var collapsed: Set<String> = []
     @State private var temporaryExpanded = true
+    @State private var projectsExpanded = true
     @State private var hoveredChat: UUID?
+    @State private var deleting: Chat?
+    @State private var hoveredSection: String?
+
+    private func filterMenu(_ binding: Binding<ChatFilter>, title: String, summary: String) -> some View {
+        let isDefault = binding.wrappedValue == ChatFilter()
+        return Menu {
+            Toggle("显示已归档会话", isOn: binding.includeArchived)
+            Divider()
+            Picker("最后更新", selection: binding.days) {
+                Text("不限日期").tag(0)
+                Text("今天").tag(1)
+                ForEach([3, 7, 14, 30, 90, 180, 365], id: \.self) { days in
+                    Text("最近 \(days) 天").tag(days)
+                }
+            }
+            .pickerStyle(.inline)
+            Divider()
+            Button("重置筛选") { binding.wrappedValue = ChatFilter() }
+                .disabled(isDefault)
+        } label: {
+            Image(systemName: isDefault ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .font(.system(size: 14))
+        .frame(width: 24, height: 24)
+        .accessibilityLabel("筛选\(title)，\(summary)")
+        .help("筛选\(title)")
+        .hoverBackground(0)
+        .opacity(hoveredSection == title ? 1 : 0)
+        .allowsHitTesting(hoveredSection == title)
+    }
+
+    private func sectionHeader(_ title: String, expanded: Binding<Bool>, filter: Binding<ChatFilter>,
+                               temporary: Bool = false) -> some View {
+        let value = filter.wrappedValue
+        let status = value.includeArchived ? "含归档" : "未归档"
+        let range = value.days == 1 ? "今天" : "\(value.days)天"
+        let summary = value.days == 0 ? status : "\(status) · \(range)"
+        return HStack(spacing: 4) {
+            Button { expanded.wrappedValue.toggle() } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
+                        .font(.caption2).frame(width: 16)
+                        .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                    Text(title).fixedSize()
+                }
+                .frame(height: 24)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .help((expanded.wrappedValue ? "收起" : "展开") + title)
+            .hoverBackground(0)
+            Text(summary)
+                .font(.caption.weight(.regular))
+                .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            filterMenu(filter, title: title, summary: summary)
+            if temporary {
+                Button { store.begin() } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 14, weight: .medium))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                        .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                }
+                .buttonStyle(.borderless)
+                .help("新建独立会话")
+                .accessibilityLabel("新建独立会话")
+                .hoverBackground(0)
+            }
+        }
+        .font(.caption.bold())
+        .foregroundStyle(.secondary)
+        .selectionDisabled()
+        .contentShape(Rectangle())
+        .onHover { inside in
+            if inside { hoveredSection = title }
+            else if hoveredSection == title { hoveredSection = nil }
+        }
+
+    }
 
     var body: some View {
         let groups = store.groupedChats
         List(selection: $store.selected) {
-            DisclosureGroup(isExpanded: $temporaryExpanded) {
-                rows(groups[nil] ?? [])
-            } label: {
-                groupLabel("临时会话", icon: "clock", directory: nil)
-            }
-            Section("项目会话") {
+            // Ordinary rows avoid the sidebar style's second disclosure control on section headers.
+            sectionHeader("独立会话", expanded: $temporaryExpanded, filter: $store.filters.temporary, temporary: true)
+            if temporaryExpanded { rows(groups[nil] ?? []) }
+            sectionHeader("项目会话", expanded: $projectsExpanded, filter: $store.filters.projects)
+                .padding(.top, 6)
+            if projectsExpanded {
                 ForEach(store.projects, id: \.self) { path in
                     DisclosureGroup(isExpanded: Binding(
                         get: { !collapsed.contains(path) },
@@ -133,6 +217,17 @@ struct Sidebar: View {
                 }
                 .onMove { store.moveProjects(from: $0, to: $1) }
             }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            store.refreshDay()
+        }
+        .alert("删除会话？", isPresented: Binding(
+            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
+        ), presenting: deleting) { chat in
+            Button("删除", role: .destructive) { store.deleteChat(chat.id) }
+            Button("取消", role: .cancel) {}
+        } message: { chat in
+            Text("将从 ATFWork 永久删除「\(chat.title)」的聊天记录、草稿和未被其他会话使用的图片。工作目录和 Codex 底层会话记录会保留。")
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
@@ -171,24 +266,25 @@ struct Sidebar: View {
         .onChange(of: store.selected) {
             if let chat = store.chats.first(where: { $0.id == store.selected }) {
                 if chat.isTemporary { temporaryExpanded = true }
-                else { collapsed.remove(chat.directory) }
+                else { projectsExpanded = true; collapsed.remove(chat.directory) }
             }
         }
     }
 
-    private func groupLabel(_ title: String, icon: String, directory: String?) -> some View {
-        let hint = directory == nil ? "新建临时会话" : "在此项目中新建会话"
+    private func groupLabel(_ title: String, directory: String) -> some View {
+        let hint = "在此项目中新建会话"
         return HStack(spacing: 4) {
-            Label(title, systemImage: icon)
-                .lineLimit(1).truncationMode(.middle).help(directory ?? title)
+            Label(title, systemImage: "folder")
+                .lineLimit(1).truncationMode(.middle).help(directory)
             Spacer(minLength: 0)
             Button { store.begin(in: directory) } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Color(nsColor: .secondaryLabelColor))
                     .frame(width: 24, height: 24)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.borderless)
             .accessibilityLabel(hint)
             .help(hint)
             .hoverBackground(0)
@@ -199,7 +295,7 @@ struct Sidebar: View {
     private func projectLabel(_ path: String) -> some View {
         let url = URL(fileURLWithPath: path)
         let duplicate = store.projects.contains { $0 != path && URL(fileURLWithPath: $0).lastPathComponent == url.lastPathComponent }
-        return groupLabel(duplicate ? path : url.lastPathComponent, icon: "folder", directory: path)
+        return groupLabel(duplicate ? path : url.lastPathComponent, directory: path)
         .contextMenu {
             Button("在此项目中新建会话") { store.begin(in: path) }
             if let i = store.projects.firstIndex(of: path) {
@@ -225,16 +321,38 @@ struct Sidebar: View {
                     Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
                 } else if store.running[chat.id] != nil {
                     ProgressView().controlSize(.mini)
+                } else {
+                    let archived = chat.archived == true
+                    let action = archived ? "取消归档" : "归档会话"
+                    Button { store.setArchived(!archived, for: chat.id) } label: {
+                        Image(systemName: archived ? "tray.and.arrow.up" : "archivebox")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel(action)
+                    .help(action)
+                    .hoverBackground(0)
                 }
             }
-            .padding(.vertical, 4)
+            .frame(minHeight: 24)
             .contentShape(Rectangle())
             .tag(chat.id)
             .help(chat.title)
             .contextMenu {
+                Button(chat.archived == true ? "取消归档" : "归档会话",
+                       systemImage: chat.archived == true ? "tray.and.arrow.up" : "archivebox") {
+                    store.setArchived(chat.archived != true, for: chat.id)
+                }
+                .disabled(store.running[chat.id] != nil)
                 Button("清除已授权权限") { store.clearGrants(chat.id) }
                     .disabled(!store.hasGrants(chat.id))
                     .help("清除本轮和本会话的自动批准记录，已授予的权限可能持续到本轮结束。")
+                Divider()
+                Button("删除会话…", systemImage: "trash", role: .destructive) { deleting = chat }
+                    .disabled(store.running[chat.id] != nil)
             }
             .onHover { inside in
                 if inside { hoveredChat = chat.id }
@@ -323,18 +441,29 @@ struct SidebarResizePolicy: NSViewRepresentable {
 struct Workspace: View {
     @Bindable var store: Store
     @State private var columns: NavigationSplitViewVisibility = .all
+    @State private var sidebarWidth: CGFloat = 270
     @State private var dropping = false
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
             Sidebar(store: store)
                 .background(SidebarResizePolicy())
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
+                    if width >= SidebarResizePolicy.minimum { sidebarWidth = width }
+                }
                 .toolbar(removing: .sidebarToggle)
                 .navigationSplitViewColumnWidth(min: SidebarResizePolicy.minimum, ideal: 270, max: SidebarResizePolicy.maximum)
         } detail: {
             Group {
-                if let i = store.chats.firstIndex(where: { $0.id == store.selected }) {
-                    Conversation(chat: $store.chats[i], store: store).id(store.chats[i].id)
+                if let chat = store.chats.first(where: { $0.id == store.selected }) {
+                    Conversation(chat: Binding(
+                        get: { store.chats.first { $0.id == chat.id } ?? chat },
+                        set: { value in
+                            if let i = store.chats.firstIndex(where: { $0.id == chat.id }) {
+                                store.chats[i] = value
+                            }
+                        }
+                    ), store: store).id(chat.id)
                 } else {
                     NewConversation(store: store)
                 }
@@ -380,7 +509,7 @@ struct Workspace: View {
                 }
             }
         }
-        .background(TitlebarControls(columns: $columns, store: store))
+        .background(TitlebarControls(columns: $columns, store: store, sidebarWidth: sidebarWidth))
         .frame(minWidth: 730, minHeight: 490)
         .onDrop(of: [.fileURL, .image], isTargeted: $dropping) { providers in
             let target = store.selected
@@ -454,7 +583,7 @@ struct NewConversation: View {
             Mark().padding(.bottom, 18)
             Text("今天想做什么？").font(.system(size: 26, weight: .semibold))
             Menu {
-                Button("临时会话", systemImage: "clock") { store.begin() }
+                Button("独立会话", systemImage: "bubble.left") { store.begin() }
                 if !store.projects.isEmpty {
                     Divider()
                     ForEach(store.projects, id: \.self) { path in
@@ -475,7 +604,7 @@ struct NewConversation: View {
             }
             .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 260).hoverBackground()
             .padding(.top, 20)
-            Text(store.pending.directory ?? "未选择目录，发送后将创建临时会话。")
+            Text(store.pending.directory ?? "未选择目录，发送后将创建独立会话。")
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 .help(store.pending.directory ?? "临时文件可能被系统清理，请及时另存重要内容。")
                 .padding(.horizontal, 24).padding(.vertical, 10)
@@ -619,8 +748,8 @@ struct Conversation: View {
         VStack(spacing: 0) {
             if chat.messages.isEmpty {
                 VStack(spacing: 12) {
-                    Image(systemName: chat.isTemporary ? "clock" : "folder").font(.system(size: 36)).foregroundStyle(.tint)
-                    Text(chat.isTemporary ? "临时会话" : chat.folder).font(.title.bold())
+                    Image(systemName: chat.isTemporary ? "bubble.left" : "folder").font(.system(size: 36)).foregroundStyle(.tint)
+                    Text(chat.isTemporary ? "独立会话" : chat.folder).font(.title.bold())
                     if chat.isTemporary {
                         Text("聊天记录会保留。系统可能清理临时文件，请及时另存重要内容。")
                             .foregroundStyle(.secondary)

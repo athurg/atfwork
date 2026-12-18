@@ -40,4 +40,13 @@ import SwiftUI
     }
     try mouse(.leftMouseUp, x: 5)
     #expect(!sidebar.isCollapsed)
+
+    let controls = try #require(find(TitlebarControls.Anchor.self, in: content))
+    let buttons = controls.accessory.view
+    for width: CGFloat in [260, 360] {
+        split.setPosition(width, ofDividerAt: 0)
+        content.layoutSubtreeIfNeeded()
+        await Task.yield()
+        #expect(buttons.convert(buttons.bounds, to: nil).maxX == width - 10)
+    }
 }

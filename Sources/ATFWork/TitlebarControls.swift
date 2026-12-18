@@ -5,13 +5,14 @@ import SwiftUI
 struct TitlebarControls: NSViewRepresentable {
     @Binding var columns: NavigationSplitViewVisibility
     let store: Store
+    let sidebarWidth: CGFloat
 
     private struct Buttons: View {
         @Binding var columns: NavigationSplitViewVisibility
         let store: Store
 
         var body: some View {
-            HStack(spacing: 3) {
+            HStack(spacing: 0) {
                 Button {
                     withAnimation { columns = columns == .detailOnly ? .all : .detailOnly }
                 } label: {
@@ -20,6 +21,7 @@ struct TitlebarControls: NSViewRepresentable {
                 .help(columns == .detailOnly ? "显示侧栏" : "隐藏侧栏")
                 .accessibilityLabel(columns == .detailOnly ? "显示侧栏" : "隐藏侧栏")
                 .hoverBackground(0)
+                Spacer(minLength: 0)
                 Button { store.begin() } label: {
                     Image(systemName: "square.and.pencil").frame(width: 25, height: 25)
                 }
@@ -29,18 +31,29 @@ struct TitlebarControls: NSViewRepresentable {
             }
             .font(.system(size: 14, weight: .medium))
             .buttonStyle(.plain)
-            .frame(width: 65)
+            .padding(.horizontal, 6)
         }
     }
 
     final class Anchor: NSView {
         let accessory = NSTitlebarAccessoryViewController()
+        var trailingEdge: CGFloat? { didSet { resizeAccessory() } }
+
+        func resizeAccessory() {
+            let view = accessory.view
+            guard view.window != nil else { return }
+            let left = view.convert(.zero as NSPoint, to: nil).x
+            let width = trailingEdge.map { max(65, $0 - left - 10) } ?? 65
+            if view.frame.width != width { view.setFrameSize(NSSize(width: width, height: 28)) }
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window else { return }
             window.titlebarSeparatorStyle = .none
             window.addTitlebarAccessoryViewController(accessory)
+            resizeAccessory()
+            DispatchQueue.main.async { [weak self] in self?.resizeAccessory() }
         }
 
         override func viewWillMove(toWindow next: NSWindow?) {
@@ -64,6 +77,7 @@ struct TitlebarControls: NSViewRepresentable {
     }
 
     func updateNSView(_ anchor: Anchor, context: Context) {
+        anchor.trailingEdge = columns == .detailOnly ? nil : sidebarWidth
         (anchor.accessory.view as? NSHostingView<Buttons>)?.rootView = Buttons(columns: $columns, store: store)
     }
 }

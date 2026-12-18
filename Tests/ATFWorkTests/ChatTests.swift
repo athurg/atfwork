@@ -551,3 +551,79 @@ func macPasteboard() throws {
     #expect(try fm.destinationOfSymbolicLink(atPath: home.directory.appending(path: "auth.json").path)
             == auth.path)
 }
+
+@MainActor @Test func archiveAndFilterConversations() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appending(path: "chats.json")
+    let store = Store(file: file, binary: nil)
+    let start = Calendar.current.startOfDay(for: Date())
+    let cutoff = try #require(Calendar.current.date(byAdding: .day, value: -6, to: start))
+    let old = Chat(directory: "/tmp/old", temporary: true, updatedAt: cutoff.addingTimeInterval(-1))
+    let project = Chat(directory: "/project", updatedAt: cutoff)
+    store.chats = [old, project]
+    store.selected = old.id
+    store.filters.temporary.days = 7
+    store.filters.projects.days = 7
+    #expect(store.selected == project.id)
+    #expect(store.groupedChats[nil] == nil)
+    #expect(store.groupedChats[project.directory]?.first?.id == project.id)
+    store.setArchived(true, for: project.id)
+    #expect(store.groupedChats.isEmpty)
+    #expect(store.selected == nil)
+    store.filters.projects.includeArchived = true
+    let reopened = Store(file: file, binary: nil)
+    #expect(reopened.filters == store.filters)
+    #expect(reopened.selected == project.id)
+    #expect(reopened.chats.last?.archived == true)
+    reopened.setArchived(false, for: project.id)
+    reopened.filters.temporary = ChatFilter()
+    #expect(reopened.filters.projects.days == 7)
+    #expect(reopened.filters.projects.includeArchived)
+    #expect(reopened.groupedChats.count == 2)
+    reopened.deleteChat(project.id)
+    #expect(reopened.selected == old.id)
+    #expect(Store(file: file, binary: nil).chats.map(\.id) == [old.id])
+}
+
+@MainActor @Test func protectRunningAndUnsavedChats() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = Store(file: root.appending(path: "chats.json"), binary: nil)
+    let chat = Chat(directory: "/project", archived: true)
+    store.chats = [chat]
+    store.running[chat.id] = Task {}
+    store.deleteChat(chat.id)
+    store.setArchived(false, for: chat.id)
+    #expect(store.groupedChats[chat.directory]?.first?.archived == true)
+    store.running[chat.id] = nil
+    try Data().write(to: root)
+    store.deleteChat(chat.id)
+    #expect(store.issue != nil)
+    #expect(store.chats.first?.id == chat.id)
+}
+
+@MainActor @Test func independentSidebarFilters() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appending(path: "chats.json")
+    let previous = #"{"filter":{"includeArchived":true,"days":30},"chats":[],"projects":["/project"]}"#
+    try Data(previous.utf8).write(to: file)
+    let store = Store(file: file, binary: nil)
+    #expect(store.filters.temporary == ChatFilter(includeArchived: true, days: 30))
+    #expect(store.filters.projects == store.filters.temporary)
+    let date = try #require(Calendar.current.date(byAdding: .day, value: -10, to: Date()))
+    let temp = Chat(directory: "/tmp", archived: true, temporary: true, updatedAt: date)
+    let project = Chat(directory: "/project", archived: true, updatedAt: date)
+    store.chats = [temp, project]
+    store.filters.temporary.days = 7
+    #expect(store.groupedChats[nil] == nil)
+    #expect(store.groupedChats[project.directory]?.first?.id == project.id)
+    store.filters.projects = ChatFilter()
+    store.filters.temporary.days = 90
+    let restored = Store(file: file, binary: nil)
+    #expect(restored.groupedChats[nil]?.first?.id == temp.id)
+    #expect(restored.groupedChats[project.directory] == nil)
+    #expect(restored.filters == store.filters)
+}
