@@ -47,6 +47,8 @@ struct Message: Identifiable, Codable {
 struct Chat: Identifiable, Codable {
     var id = UUID()
     var directory: String
+    var worktreeSource: String?
+    var project: String { worktreeSource ?? directory }
     var archived: Bool?
     var temporary: Bool?
     var updatedAt: Date?
@@ -75,6 +77,7 @@ struct Chat: Identifiable, Codable {
 
 struct NewChatDraft {
     var directory: String?
+    var useWorktree = false
     var options: Options?
     var text = ""
     var images: [Attachment]?
@@ -109,14 +112,18 @@ final class Store {
     var selected: UUID?
     var pending = NewChatDraft()
 
+    private(set) var creatingWorktree = false
+
     func begin(in directory: String? = nil) {
+        guard !creatingWorktree else { selected = nil; return }
+        pending.useWorktree = false
         pending.directory = directory
         selected = nil
     }
 
     func sendFirstMessage() {
         let draft = pending
-        guard selected == nil, draft.images?.isEmpty == false || !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !creatingWorktree, selected == nil, draft.images?.isEmpty == false || !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let options = draft.options ?? newChatOptions
         if let directory = draft.directory {
             var folder: ObjCBool = false
@@ -124,10 +131,34 @@ final class Store {
                 issue = "无法访问目录，请重新选择。\n" + directory
                 return
             }
+            if draft.useWorktree {
+                creatingWorktree = true
+                let parent = file.deletingLastPathComponent().appending(path: "Worktrees")
+                Task {
+                    defer { creatingWorktree = false }
+                    do {
+                        let path = try await Task.detached(priority: .userInitiated) {
+                            try Worktree.create(in: directory, under: parent)
+                        }.value
+                        let previous = selected
+                        let ready = pending
+                        create(directory, options: options, text: ready.text, worktree: path)
+                        finishFirstMessage(ready)
+                        if let previous { selected = previous }
+                    } catch {
+                        issue = "无法创建 Git 工作树，请确认目录属于已有提交的 Git 仓库。\n" + error.localizedDescription
+                    }
+                }
+                return
+            }
             create(directory, options: options, text: draft.text)
         } else {
             createTemporary(options: options, text: draft.text)
         }
+        finishFirstMessage(draft)
+    }
+
+    private func finishFirstMessage(_ draft: NewChatDraft) {
         guard let selected, let index = chats.firstIndex(where: { $0.id == selected }) else { return }
         chats[index].draftImages = draft.images
         pending = NewChatDraft()
@@ -180,7 +211,7 @@ final class Store {
 
     var groupedChats: [String?: [Chat]] {
         let recent = visibleChats.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
-        return Dictionary(grouping: recent) { $0.isTemporary ? nil : $0.directory }
+        return Dictionary(grouping: recent) { $0.isTemporary ? nil : $0.project }
     }
 
     func moveProjects(from offsets: IndexSet, to destination: Int) {
@@ -333,8 +364,8 @@ final class Store {
                     savedFilters = archive.filters ?? ChatFilters(temporary: previous, projects: previous)
                 } else {
                     chats = try decoder.decode([Chat].self, from: data)
-                    for chat in chats where !projects.contains(chat.directory) {
-                        projects.append(chat.directory)
+                    for chat in chats where !projects.contains(chat.project) {
+                        projects.append(chat.project)
                     }
                 }
             }
@@ -408,10 +439,10 @@ final class Store {
         }
     }
 
-    func create(_ directory: String, options: Options? = nil, text: String = "") {
+    func create(_ directory: String, options: Options? = nil, text: String = "", worktree: String? = nil) {
         let path = URL(fileURLWithPath: directory).standardizedFileURL.path
         if !projects.contains(path) { projects.append(path) }
-        insert(Chat(directory: path, updatedAt: Date(), options: options, draft: text))
+        insert(Chat(directory: worktree ?? path, worktreeSource: worktree == nil ? nil : path, updatedAt: Date(), options: options, draft: text))
     }
 
     private func temporaryPath() throws -> String {

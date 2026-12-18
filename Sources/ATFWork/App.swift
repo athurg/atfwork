@@ -296,7 +296,7 @@ struct Sidebar: View {
         .onChange(of: store.selected) {
             if let chat = store.chats.first(where: { $0.id == store.selected }) {
                 if chat.isTemporary { temporaryExpanded = true }
-                else { projectsExpanded = true; collapsed.remove(chat.directory) }
+                else { projectsExpanded = true; collapsed.remove(chat.project) }
             }
         }
     }
@@ -407,6 +407,10 @@ struct Sidebar: View {
             let last = chat.id == chats.last?.id
             let inset = chat.isTemporary ? 0 : projectInset
             HStack(spacing: 6) {
+                if chat.worktreeSource != nil {
+                    Image(systemName: "arrow.triangle.branch").foregroundStyle(.secondary)
+                        .help("Git 工作树 " + chat.directory)
+                }
                 Text(chat.title).lineLimit(1)
                 Spacer(minLength: 2)
                 if let date = chat.updatedAt {
@@ -620,6 +624,7 @@ struct Workspace: View {
         .frame(minWidth: 730, minHeight: 490)
         .onDrop(of: [.fileURL, .image], isTargeted: $dropping) { providers in
             let target = store.selected
+            guard target != nil || !store.creatingWorktree else { return false }
             Task { @MainActor in
                 let input = await DroppedInput.read(providers)
                 store.acceptDrop(input, target: target)
@@ -715,10 +720,25 @@ struct NewConversation: View {
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 .help(store.pending.directory ?? "临时文件可能被系统清理，请及时另存重要内容。")
                 .padding(.horizontal, 24).padding(.vertical, 10)
+            if store.pending.directory != nil {
+                VStack(spacing: 6) {
+                    if store.creatingWorktree {
+                        ProgressView("正在创建 Git 工作树…").controlSize(.small)
+                    } else {
+                        Toggle("使用 Git worktree 隔离会话", isOn: $store.pending.useWorktree)
+                            .toggleStyle(.checkbox)
+                    }
+                    if store.pending.useWorktree {
+                        Text("从 HEAD 创建新分支，不含未提交的改动。删除会话后保留工作树和分支。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }.padding(.bottom, 8)
+            }
             MessageInput(store: store, directory: store.pending.directory, text: $store.pending.text, images: $store.pending.images,
                          settings: $store.pending.options, editingDefaults: true, busy: false, action: store.sendFirstMessage)
                 .id(store.pending.directory)
         }
+        .disabled(store.creatingWorktree)
         .frame(maxWidth: 720).frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea(.container, edges: .top)
         .navigationTitle("")
