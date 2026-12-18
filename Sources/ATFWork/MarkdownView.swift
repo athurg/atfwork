@@ -13,6 +13,21 @@ struct MarkdownView: View {
         var rowID: Int?
         var header = false
 
+        // Chat replies often put both launch links in one paragraph with colored dots.
+        var appLinks: [(title: String, url: URL)] {
+            var links: [(String, URL)] = []
+            for (link, range) in content.runs[\.link] {
+                let title = String(content[range].characters)
+                if let link {
+                    guard link.isFileURL, link.pathExtension.lowercased() == "app" else { return [] }
+                    links.append((title, link))
+                } else if !title.allSatisfy({ $0.isWhitespace || $0 == "🟠" || $0 == "🔵" }) {
+                    return []
+                }
+            }
+            return links
+        }
+
         var standaloneFile: URL? {
             guard let url = content.link, url.isFileURL else { return nil }
             return url
@@ -105,6 +120,13 @@ struct MarkdownView: View {
                                 }
                                 ScrollView(.horizontal) { Text(verbatim: code).font(.system(.body, design: .monospaced)) }
                             }.padding(12).background(.quinary, in: RoundedRectangle(cornerRadius: 10))
+                        } else if !block.appLinks.isEmpty {
+                            let links = block.appLinks
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 10) { launchButtons(links) }.fixedSize()
+                                VStack(alignment: .leading, spacing: 7) { launchButtons(links) }
+                            }
+                            .textSelection(.disabled)
                         } else if let file = block.standaloneFile {
                             Button { openFile(file) } label: {
                                 Label {
@@ -113,7 +135,7 @@ struct MarkdownView: View {
                                     Image(systemName: "arrow.up.forward.app")
                                 }
                             }
-                            .buttonStyle(.link)
+                            .buttonStyle(.link).hoverBackground()
                             .textSelection(.disabled)
                             .help(file.path)
                         } else if let level = block.heading {
@@ -139,6 +161,28 @@ struct MarkdownView: View {
         } message: { Text(openError ?? "") }
     }
 
+    private func launchButtons(_ links: [(title: String, url: URL)]) -> some View {
+        ForEach(links.indices, id: \.self) { index in
+            let link = links[index]
+            let restart = link.url.lastPathComponent == "Restart ATFWork Dev.app"
+            Button { openFile(link.url) } label: {
+                Label {
+                    Text(verbatim: link.title)
+                } icon: {
+                    Image(systemName: restart ? "arrow.clockwise" : "arrow.up.forward.app")
+                        .foregroundStyle(restart ? Color.orange : Color.blue)
+                }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.large)
+            .hoverBackground(1)
+            .overlay { LinkCursor() }
+            .help(restart ? "先退出开发版再启动，正在执行的开发版任务会停止" : link.url.path)
+        }
+    }
+
     private func tableView(_ cells: [Block]) -> some View {
         let rows = cells.indices.filter { $0 == 0 || cells[$0].rowID != cells[$0 - 1].rowID }
         return ScrollView(.horizontal) {
@@ -153,4 +197,14 @@ struct MarkdownView: View {
             }.padding(10).background(.quinary, in: RoundedRectangle(cornerRadius: 8))
         }
     }
+}
+
+private struct LinkCursor: NSViewRepresentable {
+    final class CursorView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func resetCursorRects() { addCursorRect(visibleRect, cursor: .pointingHand) }
+    }
+
+    func makeNSView(context: Context) -> CursorView { CursorView() }
+    func updateNSView(_ nsView: CursorView, context: Context) {}
 }

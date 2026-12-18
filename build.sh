@@ -8,12 +8,14 @@ case "${1:-release}" in
 esac
 ./swift-local build -c release -debug-info-format none
 bin=$(./swift-local build -c release -debug-info-format none --show-bin-path)
-app="$PWD/dist/$name.app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-cp "Resources/$icon.icns" "$app/Contents/Resources/ATFWork.icns"
-cp "$bin/ATFWork" "$app/Contents/MacOS/ATFWork.new"
-mv -f "$app/Contents/MacOS/ATFWork.new" "$app/Contents/MacOS/ATFWork"
-cat > "$app/Contents/Info.plist" <<PLIST
+package_app() {
+    local name="$1" identifier="$2" icon="$3" executable="$4"
+    local app="$PWD/dist/$name.app"
+    mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+    cp "Resources/$icon.icns" "$app/Contents/Resources/ATFWork.icns"
+    cp "$bin/$executable" "$app/Contents/MacOS/$executable.new"
+    mv -f "$app/Contents/MacOS/$executable.new" "$app/Contents/MacOS/$executable"
+    cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -22,7 +24,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundleName</key><string>$name</string>
 <key>CFBundleDisplayName</key><string>$name</string>
 <key>LSMultipleInstancesProhibited</key><true/>
-<key>CFBundleExecutable</key><string>ATFWork</string>
+<key>CFBundleExecutable</key><string>$executable</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
 <key>CFBundleVersion</key><string>1</string>
@@ -30,6 +32,12 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>
 PLIST
-codesign --force --sign - "$app"
-codesign --verify --strict "$app"
-echo "$app"
+    codesign --force --sign - "$app"
+    codesign --verify --strict "$app"
+    echo "$app"
+}
+
+package_app "$name" "$identifier" "$icon" ATFWork
+if [[ "${1:-release}" == dev ]]; then
+    package_app "Restart ATFWork Dev" local.atfwork.mac.restartdev ATFWorkDev RestartDev
+fi

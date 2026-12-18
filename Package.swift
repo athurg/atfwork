@@ -6,6 +6,7 @@ let package = Package(
     platforms: [.macOS(.v14)],
     targets: [
         .executableTarget(name: "ATFWork"),
+        .executableTarget(name: "RestartDev"),
         .testTarget(name: "ATFWorkTests", dependencies: ["ATFWork"])
     ]
 )

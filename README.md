@@ -37,12 +37,12 @@ Return 发送，Shift Return 换行。连续的工具调用会合并为一组，
 ```sh
 ./swift-local test
 ./build.sh dev
-open "dist/ATFWork Dev.app"
+open "dist/Restart ATFWork Dev.app"
 ```
 
 正式版和开发版可以同时运行，每个版本只允许一个实例。开发版将会话保存在 `~/Library/Application Support/ATFWork Dev/chats.json`，使用同一套 Codex CLI 登录配置。两个版本选择相同目录时会操作同一批文件，请避免同时修改同一文件。
 
-验证有问题时，按 ⌘Q 退出开发版，回到正式版原会话继续修改，再次构建开发版。验证通过后执行 `./build.sh` 更新正式版。等本轮任务完成后退出正式版，再打开 `dist/ATFWork.app`。两版均使用本机签名，SwiftPM 缓存位于项目的 .build 目录。
+开发版构建时会同时生成 `dist/Restart ATFWork Dev.app`。点击「重新打开开发版」会请求同目录的开发版正常退出，再启动新版本。正在执行的开发版任务会停止。开发版尚未运行时会直接启动。正式版保持运行。验证通过后执行 `./build.sh` 更新正式版。等本轮任务完成后退出正式版，再打开 `dist/ATFWork.app`。两版均使用本机签名，SwiftPM 缓存位于项目的 .build 目录。
 
 ## 实现与边界
 

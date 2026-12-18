@@ -337,6 +337,14 @@ func macPasteboard() throws {
     let view = MarkdownView(source, directory: "/tmp")
     let app = try #require(view.blocks.first?.standaloneFile)
     #expect(app.lastPathComponent == "ATFWork Dev.app")
+    let restart = "[重新打开开发版](file:///tmp/Restart%20ATFWork%20Dev.app)"
+    let release = "[打开正式版](file:///tmp/ATFWork.app)"
+    let buttons = MarkdownView("🟠 " + restart + "　🔵 " + release)
+    let links = buttons.blocks.flatMap(\.appLinks)
+    #expect(links.map(\.title) == ["重新打开开发版", "打开正式版"])
+    #expect(links.map { $0.url.lastPathComponent } == ["Restart ATFWork Dev.app", "ATFWork.app"])
+    #expect(MarkdownView(restart).blocks.first?.appLinks.count == 1)
+    #expect(MarkdownView("正文 " + restart).blocks.first?.appLinks.isEmpty == true)
     #expect(MarkdownView("正文 " + source).blocks.first?.standaloneFile == nil)
     #expect(MarkdownView("[网页](https://example.org)").blocks.first?.standaloneFile == nil)
 }
