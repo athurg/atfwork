@@ -43,10 +43,14 @@ import SwiftUI
 
     let controls = try #require(find(TitlebarControls.Anchor.self, in: content))
     let buttons = controls.accessory.view
+    let close = try #require(window.standardWindowButton(.closeButton))
     for width: CGFloat in [260, 360] {
         split.setPosition(width, ofDividerAt: 0)
         content.layoutSubtreeIfNeeded()
         await Task.yield()
+        let center = close.convert(close.bounds, to: nil).midY
+        let buttonCenter = buttons.convert(buttons.bounds, to: nil).midY
+        #expect(abs(buttonCenter - center) <= 1)
         #expect(buttons.convert(buttons.bounds, to: nil).maxX == width - 10)
     }
 }

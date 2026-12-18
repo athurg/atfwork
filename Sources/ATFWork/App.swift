@@ -106,6 +106,8 @@ struct QuotaRows: View {
 }
 
 struct Sidebar: View {
+    @Environment(\.colorScheme) private var colorScheme
+    private let projectInset: CGFloat = 6
     @Bindable var store: Store
     @State private var showingResetTimes = false
     @State private var collapsed: Set<String> = []
@@ -141,8 +143,8 @@ struct Sidebar: View {
         .accessibilityLabel("筛选\(title)，\(summary)")
         .help("筛选\(title)")
         .hoverBackground(0)
-        .opacity(hoveredSection == title ? 1 : 0)
-        .allowsHitTesting(hoveredSection == title)
+        .opacity(hoveredSection == title || !isDefault ? 1 : 0)
+        .allowsHitTesting(hoveredSection == title || !isDefault)
     }
 
     private func sectionHeader(_ title: String, expanded: Binding<Bool>, filter: Binding<ChatFilter>,
@@ -153,23 +155,26 @@ struct Sidebar: View {
         let summary = value.days == 0 ? status : "\(status) · \(range)"
         return HStack(spacing: 4) {
             Button { expanded.wrappedValue.toggle() } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(title).font(.system(size: 13, weight: .semibold)).fixedSize()
                     Image(systemName: expanded.wrappedValue ? "chevron.down" : "chevron.right")
-                        .font(.caption2).frame(width: 16)
-                        .foregroundStyle(Color(nsColor: .secondaryLabelColor))
-                    Text(title).fixedSize()
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    if value != ChatFilter() || hoveredSection == title {
+                        Text(summary)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                    }
                 }
-                .frame(height: 24)
+                .frame(height: 32)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .help((expanded.wrappedValue ? "收起" : "展开") + title)
-            .hoverBackground(0)
-            Text(summary)
-                .font(.caption.weight(.regular))
-                .foregroundStyle(Color(nsColor: .secondaryLabelColor))
-                .lineLimit(1)
-            Spacer(minLength: 0)
+            .foregroundStyle(.primary)
+            .help((expanded.wrappedValue ? "收起" : "展开") + title + "，" + summary)
             filterMenu(filter, title: title, summary: summary)
             if temporary {
                 Button { store.begin() } label: {
@@ -185,8 +190,7 @@ struct Sidebar: View {
                 .hoverBackground(0)
             }
         }
-        .font(.caption.bold())
-        .foregroundStyle(.secondary)
+        .padding(.leading, -6)
         .selectionDisabled()
         .contentShape(Rectangle())
         .onHover { inside in
@@ -201,19 +205,25 @@ struct Sidebar: View {
         List(selection: $store.selected) {
             // Ordinary rows avoid the sidebar style's second disclosure control on section headers.
             sectionHeader("独立会话", expanded: $temporaryExpanded, filter: $store.filters.temporary, temporary: true)
+                .background(SidebarSelectionStyle())
             if temporaryExpanded { rows(groups[nil] ?? []) }
             sectionHeader("项目会话", expanded: $projectsExpanded, filter: $store.filters.projects)
                 .padding(.top, 6)
             if projectsExpanded {
                 ForEach(store.projects, id: \.self) { path in
+                    let chats = groups[path] ?? []
+                    let endsCard = collapsed.contains(path) || chats.isEmpty
                     DisclosureGroup(isExpanded: Binding(
                         get: { !collapsed.contains(path) },
                         set: { if $0 { collapsed.remove(path) } else { collapsed.insert(path) } }
                     )) {
-                        rows(groups[path] ?? [])
+                        rows(chats)
                     } label: {
                         projectLabel(path)
+                            .padding(.trailing, projectInset)
                     }
+                    .disclosureGroupStyle(ProjectDisclosureStyle(endsCard: endsCard, inset: projectInset))
+                    .listRowBackground(cardBackground(first: true, last: endsCard))
                 }
                 .onMove { store.moveProjects(from: $0, to: $1) }
             }
@@ -271,11 +281,41 @@ struct Sidebar: View {
         }
     }
 
+    private struct ProjectDisclosureStyle: DisclosureGroupStyle {
+        let endsCard: Bool
+        let inset: CGFloat
+
+        func makeBody(configuration: Configuration) -> some View {
+            HStack(spacing: 4) {
+                Button {
+                    configuration.isExpanded.toggle()
+                } label: {
+                    Image(systemName: configuration.isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel(configuration.isExpanded ? "收起项目" : "展开项目")
+                configuration.label
+            }
+            .padding(.top, 4 + inset)
+            .padding(.bottom, endsCard ? 4 + inset : 2)
+            .selectionDisabled()
+            if configuration.isExpanded { configuration.content }
+        }
+    }
+
     private func groupLabel(_ title: String, directory: String) -> some View {
         let hint = "在此项目中新建会话"
         return HStack(spacing: 4) {
-            Label(title, systemImage: "folder")
-                .lineLimit(1).truncationMode(.middle).help(directory)
+            Label {
+                Text(title).font(.system(size: 13, weight: .medium))
+            } icon: {
+                Image(systemName: "folder").foregroundStyle(.secondary)
+            }
+            .lineLimit(1).truncationMode(.middle).help(directory)
             Spacer(minLength: 0)
             Button { store.begin(in: directory) } label: {
                 Image(systemName: "plus")
@@ -307,15 +347,52 @@ struct Sidebar: View {
         }
     }
 
+    // Keep native list selection and keyboard navigation, but draw the highlight inside the card.
+    private struct SidebarSelectionStyle: NSViewRepresentable {
+        final class Anchor: NSView {
+            override func viewDidMoveToWindow() {
+                super.viewDidMoveToWindow()
+                var ancestor = superview
+                while let parent = ancestor {
+                    if let table = parent as? NSTableView {
+                        table.selectionHighlightStyle = .none
+                        return
+                    }
+                    ancestor = parent.superview
+                }
+            }
+        }
+
+        func makeNSView(context: Context) -> Anchor { Anchor() }
+        func updateNSView(_ view: Anchor, context: Context) {}
+    }
+
+    // Extend interior edges past the row so only the outside of each card casts a shadow.
+    private func cardBackground(first: Bool, last: Bool) -> some View {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+            .fill(Color(nsColor: .controlBackgroundColor))
+            .shadow(color: .black.opacity(0.09), radius: 2, y: 1)
+            .opacity(colorScheme == .light ? 0.55 : 1)
+            .padding(.horizontal, 10)
+            .padding(.top, first ? 4 : -14)
+            .padding(.bottom, last ? 4 : -14)
+            .clipped()
+            .allowsHitTesting(false)
+    }
+
     private func rows(_ chats: [Chat]) -> some View {
         ForEach(chats) { chat in
-            HStack {
+            let selected = store.selected == chat.id
+            let first = chat.isTemporary && chat.id == chats.first?.id
+            let last = chat.id == chats.last?.id
+            let inset = chat.isTemporary ? 0 : projectInset
+            HStack(spacing: 6) {
                 Text(chat.title).lineLimit(1)
                 Spacer(minLength: 2)
                 if let date = chat.updatedAt {
                     let time = LocalTime(date)
                     Text(Calendar.current.isDateInToday(date) ? time.clock : time.monthDay)
-                        .font(.system(.caption2, design: .monospaced)).foregroundStyle(.secondary).fixedSize()
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
                 }
                 if store.approvals[chat.id]?.first != nil {
                     Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
@@ -332,12 +409,17 @@ struct Sidebar: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.borderless)
+                    .opacity(archived || hoveredChat == chat.id || store.selected == chat.id ? 1 : 0.45)
                     .accessibilityLabel(action)
                     .help(action)
                     .hoverBackground(0)
                 }
             }
-            .frame(minHeight: 24)
+            .frame(minHeight: 28)
+            .padding(.top, first ? 4 : 0)
+            .padding(.horizontal, inset)
+            .padding(.leading, chat.isTemporary ? 0 : 20)
+            .padding(.bottom, last ? 4 + inset : 0)
             .contentShape(Rectangle())
             .tag(chat.id)
             .help(chat.title)
@@ -359,10 +441,15 @@ struct Sidebar: View {
                 else if hoveredChat == chat.id { hoveredChat = nil }
             }
             .listRowBackground(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.primary.opacity(hoveredChat == chat.id && store.selected != chat.id ? 0.09 : 0))
-                    .padding(.horizontal, 10)
-                    .animation(.easeOut(duration: 0.12), value: hoveredChat == chat.id)
+                cardBackground(first: first, last: last)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(selected ? Color.accentColor.opacity(0.20) : Color.primary.opacity(hoveredChat == chat.id ? 0.06 : 0))
+                            .padding(.horizontal, 13)
+                            .padding(.top, first ? 7 : 1)
+                            .padding(.bottom, last ? 7 + inset : 1)
+                            .animation(.easeOut(duration: 0.12), value: hoveredChat == chat.id)
+                    }
             )
         }
     }

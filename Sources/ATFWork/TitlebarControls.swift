@@ -41,10 +41,12 @@ struct TitlebarControls: NSViewRepresentable {
 
         func resizeAccessory() {
             let view = accessory.view
-            guard view.window != nil else { return }
+            guard view.window != nil, let container = view.superview else { return }
             let left = view.convert(.zero as NSPoint, to: nil).x
             let width = trailingEdge.map { max(65, $0 - left - 10) } ?? 65
-            if view.frame.width != width { view.setFrameSize(NSSize(width: width, height: 28)) }
+            // Keep the SwiftUI buttons centered as AppKit changes the toolbar height.
+            let size = NSSize(width: width, height: container.bounds.height)
+            if view.frame.size != size { view.setFrameSize(size) }
         }
 
         override func viewDidMoveToWindow() {
@@ -70,6 +72,7 @@ struct TitlebarControls: NSViewRepresentable {
         let anchor = Anchor()
         let host = NSHostingView(rootView: Buttons(columns: $columns, store: store))
         host.sizingOptions = []
+        host.autoresizingMask = [.height]
         host.frame.size = NSSize(width: 65, height: 28)
         anchor.accessory.layoutAttribute = .left
         anchor.accessory.view = host

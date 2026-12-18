@@ -37,7 +37,14 @@ import SwiftUI
     }
 
     try #require(table.numberOfRows == 5)
-    for (row, count) in [(0, 4), (2, 3)] {
+    store.selected = store.chats[1].id
+    try await Task.sleep(for: .milliseconds(250))
+    #expect(table.selectedRow == 1)
+    #expect(table.selectionHighlightStyle == .none)
+    store.selected = store.chats[0].id
+    try await Task.sleep(for: .milliseconds(250))
+    #expect(table.selectedRow == 4)
+    for (row, count) in [(0, 4), (2, 3), (3, 4)] {
         try await click(row)
         try #require(table.numberOfRows == count)
         try await click(row)
