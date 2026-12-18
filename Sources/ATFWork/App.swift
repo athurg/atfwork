@@ -6,6 +6,7 @@ struct ATFWorkApp: App {
     var body: some Scene {
         Window("ATFWork", id: "main") {
             Workspace(store: store)
+                .task { await store.loadModels() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     for id in Array(store.running.keys) { store.stop(id) }
                     store.save()
@@ -42,7 +43,8 @@ struct Workspace: View {
                             HStack {
                                 Text(chat.title).lineLimit(1).fontWeight(.medium)
                                 Spacer()
-                                if store.running[chat.id] != nil { ProgressView().controlSize(.mini) }
+                                if store.approvals[chat.id]?.first != nil { Image(systemName: "hand.raised.fill").foregroundStyle(.orange) }
+                                else if store.running[chat.id] != nil { ProgressView().controlSize(.mini) }
                             }
                             Label(chat.folder, systemImage: "folder").font(.caption).foregroundStyle(.secondary)
                         }
@@ -103,7 +105,7 @@ struct Conversation: View {
                             if busy {
                                 HStack {
                                     ProgressView().controlSize(.small)
-                                    Text("Codex 正在处理…").foregroundStyle(.secondary)
+                                    Text(store.approvals[chat.id]?.first == nil ? "Codex 正在处理…" : "等待批准…").foregroundStyle(.secondary)
                                 }
                             }
                             Color.clear.frame(height: 1).id("bottom")
@@ -115,6 +117,23 @@ struct Conversation: View {
                     .onChange(of: busy) { reader.scrollTo("bottom", anchor: .bottom) }
                 }
             }
+            if let request = store.approvals[chat.id]?.first {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label(request.title, systemImage: "hand.raised").bold()
+                        Spacer()
+                        Button("拒绝") { store.decide(chat.id, request, allow: false) }
+                        Button("批准") { store.decide(chat.id, request, allow: true) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    ScrollView {
+                        Text(verbatim: request.detail).font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    }.frame(height: 112)
+                }.padding(12).background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+                    .frame(maxWidth: 800).padding(.horizontal, 24)
+            }
+            SessionControls(chat: $chat, store: store).disabled(busy)
             HStack(alignment: .bottom, spacing: 12) {
                 TextField("给 Codex 发送消息", text: $chat.draft, axis: .vertical)
                     .textFieldStyle(.plain).font(.system(size: 15)).lineLimit(1...10)
@@ -228,5 +247,60 @@ struct CopyButton: View {
             }
         } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }
         .buttonStyle(.borderless).help("复制")
+    }
+}
+
+struct SessionControls: View {
+    @Binding var chat: Chat
+    let store: Store
+    var options: Options { chat.options ?? Options() }
+    var model: ModelOption? {
+        store.models.first { $0.model == options.model } ??
+            (options.model == nil ? store.models.first(where: { $0.isDefault }) : nil)
+    }
+    func update(_ change: (inout Options) -> Void) {
+        var value = options
+        change(&value)
+        chat.options = value
+        store.save()
+    }
+    func level(_ key: String?) -> String {
+        guard let key else { return "默认深度" }
+        return ["none":"关闭","minimal":"最低","low":"低","medium":"中","high":"高","xhigh":"极高"][key] ?? key
+    }
+    var body: some View {
+        HStack(spacing: 12) {
+            Menu {
+                Button("跟随 Codex 配置") { update { $0.model = nil; $0.effort = nil } }
+                ForEach(store.models) { entry in
+                    Button(entry.displayName) {
+                        update { $0.model = entry.model; $0.effort = entry.defaultReasoningEffort }
+                    }
+                }
+                Divider()
+                Button("刷新模型列表") { Task { await store.loadModels() } }
+            } label: {
+                Label(options.model.flatMap { model?.displayName ?? $0 } ?? "默认模型", systemImage: "cpu")
+            }.fixedSize().help(store.modelError ?? "选择模型")
+            Menu {
+                Button("默认深度") { update { $0.effort = nil } }
+                ForEach(model?.supportedReasoningEfforts ?? [], id: \.reasoningEffort) { entry in
+                    Button(level(entry.reasoningEffort)) {
+                        update { $0.model = model?.model; $0.effort = entry.reasoningEffort }
+                    }
+                }
+            } label: {
+                Label(level(options.effort), systemImage: "brain")
+            }.fixedSize().help("思考深度").disabled(model == nil)
+            Spacer(minLength: 0)
+            Menu {
+                Button("请求批准") { update { $0.automatic = false } }
+                Button("帮我批准") { update { $0.automatic = true } }
+            } label: {
+                Label(options.automatic ? "帮我批准" : "请求批准", systemImage: "checkmark.shield")
+            }.fixedSize().help(options.automatic ? "Codex 根据风险自动批准或拒绝，部分请求仍需确认" : "需要审批时由你决定")
+        }
+        .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true)
+        .controlSize(.small).padding(.vertical, 10).frame(maxWidth: 800).padding(.horizontal, 28)
     }
 }

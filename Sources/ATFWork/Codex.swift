@@ -4,42 +4,51 @@ enum Event: Equatable, Sendable {
     case thread(String), reply(String, String), activity(String, String, String)
     case failure(String), complete
 
-    static func parse(_ data: Data) -> Event? {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = object["type"] as? String else { return nil }
-        func message(_ value: Any?) -> String? {
-            (value as? [String: Any])?["message"] as? String ?? value as? String
-        }
-        switch type {
-        case "thread.started":
-            return (object["thread_id"] as? String).map(Event.thread)
-        case "turn.completed": return .complete
-        case "turn.failed", "error":
-            return .failure(message(object["error"]) ?? message(object["message"]) ?? "Codex 执行失败")
-        case "item.started", "item.updated", "item.completed":
-            guard let item = object["item"] as? [String: Any],
-                  let id = item["id"] as? String else { return nil }
-            let status = item["status"] as? String ?? ""
-            switch item["type"] as? String {
-            case "agent_message": return (item["text"] as? String).map { .reply(id, $0) }
-            case "command_execution":
-                let command = item["command"] as? String ?? "命令"
-                let output = item["aggregated_output"] as? String ?? ""
-                let code = (item["exit_code"] as? Int).map { " · 退出码 \($0)" } ?? ""
-                return .activity(id, command, String(output.prefix(32000)) + code)
-            case "file_change":
-                let files = item["changes"] as? [[String: Any]] ?? []
-                return .activity(id, "文件变更 · " + status,
-                    files.map { "\($0["kind"] ?? "")  \($0["path"] ?? "")" }.joined(separator: "\n"))
-            case "mcp_tool_call", "dynamic_tool_call":
-                return .activity(id, item["tool"] as? String ?? "工具调用", status)
-            case "web_search": return .activity(id, "搜索", item["query"] as? String ?? "")
-            case "error": return .failure(message(item["message"]) ?? "工具出错")
-            default: return nil
-            }
+    case approval(Approval), models([ModelOption])
+
+    static func item(_ item: JSON) -> Event? {
+        guard let id = item["id"] as? String else { return nil }
+        let status = item["status"] as? String ?? ""
+        switch item["type"] as? String {
+        case "agentMessage": return (item["text"] as? String).map { .reply(id, $0) }
+        case "commandExecution":
+            let command = item["command"] as? String ?? "命令"
+            let output = item["aggregatedOutput"] as? String ?? ""
+            let code = (item["exitCode"] as? Int).map { " · 退出码 \($0)" } ?? ""
+            return .activity(id, command, String(output.prefix(32000)) + code)
+        case "fileChange":
+            let files = item["changes"] as? [[String: Any]] ?? []
+            return .activity(id, "文件变更 · " + status,
+                files.map { "\(($0["kind"] as? JSON)?["type"] ?? "")  \($0["path"] ?? "")" }.joined(separator: "\n"))
+        case "mcpToolCall", "dynamicToolCall":
+            return .activity(id, item["tool"] as? String ?? "工具调用", status)
+        case "webSearch": return .activity(id, "搜索", item["query"] as? String ?? "")
         default: return nil
         }
     }
+}
+
+typealias JSON = [String: Any]
+
+struct ModelOption: Codable, Sendable, Equatable, Identifiable {
+    struct Level: Codable, Sendable, Equatable { let reasoningEffort: String }
+    let model, displayName, defaultReasoningEffort: String
+    let supportedReasoningEfforts: [Level]
+    let isDefault: Bool
+    var id: String { model }
+}
+
+struct Approval: Sendable, Equatable, Identifiable {
+    let id = UUID()
+    let title, detail: String
+    let respond: @Sendable (Bool) -> Void
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
+}
+
+struct Options: Codable, Equatable, Sendable {
+    var model: String?
+    var effort: String?
+    var automatic = false
 }
 
 struct Codex {
@@ -54,7 +63,7 @@ struct Codex {
         }
     }
 
-    static func run(directory: String, thread: String?, prompt: String,
+    static func run(directory: String, thread: String?, prompt: String?, options: Options = Options(),
                     binary: String? = executable) -> AsyncStream<Event> {
         AsyncStream { stream in
             guard let binary else {
@@ -68,9 +77,7 @@ struct Codex {
             var env = ProcessInfo.processInfo.environment
             env["PATH"] = path
             process.environment = env
-            var args = ["exec", "--json", "--skip-git-repo-check", "-s", "workspace-write", "-C", directory]
-            if let thread { args += ["resume", thread] }
-            process.arguments = args + ["-"]
+            process.arguments = ["app-server"]
             let input = Pipe(), output = Pipe(), errors = Pipe()
             process.standardInput = input
             process.standardOutput = output
@@ -85,44 +92,187 @@ struct Codex {
                 if process.isRunning { process.terminate() }
             }
             DispatchQueue.global().async {
-                let writer = input.fileHandleForWriting
-                defer { try? writer.close() }
-                try? writer.write(contentsOf: Data(prompt.utf8))
+                _ = errors.fileHandleForReading.readDataToEndOfFile()
             }
-            let diagnostics = Task.detached {
-                let data = errors.fileHandleForReading.readDataToEndOfFile()
-                return String(decoding: data.suffix(4000), as: UTF8.self)
-            }
-            Task.detached {
-                var buffer = Data()
-                var completed = false, failure: String?
-                func consume(_ data: Data) {
-                    guard let event = Event.parse(data) else { return }
-                    switch event {
-                    case .complete: completed = true
-                    case .failure(let detail): failure = detail
-                    default: stream.yield(event)
+            DispatchQueue.global().async {
+                defer {
+                    try? input.fileHandleForWriting.close()
+                    stream.finish()
+                }
+                var rpc = Session(directory: directory, thread: thread, prompt: prompt,
+                                  options: options, writer: input.fileHandleForWriting, stream: stream)
+                do {
+                    try rpc.start()
+                    var buffer = Data()
+                    while true {
+                        let chunk = output.fileHandleForReading.availableData
+                        guard !chunk.isEmpty else {
+                            stream.yield(.failure("Codex 服务意外退出，请检查 CLI 版本与登录状态。"))
+                            return
+                        }
+                        buffer.append(chunk)
+                        while let end = buffer.firstIndex(of: 10) {
+                            let data = Data(buffer[..<end])
+                            buffer.removeSubrange(...end)
+                            if try rpc.consume(data) { return }
+                        }
                     }
+                } catch {
+                    stream.yield(.failure("Codex 通信失败："+error.localizedDescription))
                 }
-                while true {
-                    let chunk = output.fileHandleForReading.availableData
-                    if chunk.isEmpty { break }
-                    buffer.append(chunk)
-                    while let end = buffer.firstIndex(of: 10) {
-                        consume(Data(buffer[..<end]))
-                        buffer.removeSubrange(...end)
-                    }
-                }
-                if !buffer.isEmpty { consume(buffer) }
-                process.waitUntilExit()
-                let log = await diagnostics.value
-                if completed && process.terminationStatus == 0 {
-                    stream.yield(.complete)
-                } else {
-                    stream.yield(.failure(failure ?? (log.isEmpty ? "Codex 意外结束（\(process.terminationStatus)）" : log)))
-                }
-                stream.finish()
             }
         }
+    }
+}
+
+// A single reader owns protocol state for one turn or catalog lookup.
+private struct Session {
+    let directory: String
+    var thread: String?
+    let prompt: String?
+    let options: Options
+    let writer: FileHandle
+    let stream: AsyncStream<Event>.Continuation
+    var models: [ModelOption] = []
+    var patches: [String: String] = [:]
+
+    func send(_ method: String, _ id: Int?, _ params: JSON) throws {
+        var request: JSON = ["method": method, "params": params]
+        request["id"] = id
+        try writer.write(contentsOf: Self.line(request))
+    }
+
+    static func line(_ object: JSON) throws -> Data {
+        try JSONSerialization.data(withJSONObject: object) + Data([10])
+    }
+
+    func start() throws {
+        try send("initialize", 1, ["clientInfo": ["name": "atfwork", "version": "1"]])
+    }
+
+    var settings: JSON {
+        var params: JSON = ["cwd": directory, "approvalPolicy": "on-request",
+                            "approvalsReviewer": options.automatic ? "auto_review" : "user"]
+        params["model"] = options.model
+        params["threadId"] = thread
+        return params
+    }
+
+    mutating func consume(_ data: Data) throws -> Bool {
+        guard let obj = try JSONSerialization.jsonObject(with: data) as? JSON else { return false }
+        let p = obj["params"] as? JSON ?? [:]
+        if let method = obj["method"] as? String {
+            if let id = obj["id"] {
+                try request(method, id, p)
+                return false
+            }
+            if let source = p["threadId"] as? String, source != thread { return false }
+            switch method {
+            case "item/started", "item/completed":
+                if let item = p["item"] as? JSON, let event = Event.item(item) {
+                    if case let .activity(key, _, detail) = event, item["type"] as? String == "fileChange" {
+                        let changes = item["changes"] as? [JSON] ?? []
+                        patches[key] = detail + "\n" + changes.compactMap { $0["diff"] as? String }.joined(separator: "\n")
+                    }
+                    stream.yield(event)
+                }
+            case "item/autoApprovalReview/started", "item/autoApprovalReview/completed":
+                if let id = p["reviewId"] as? String {
+                    let review = p["review"] as? JSON ?? [:]
+                    stream.yield(.activity("review-"+id, "自动审批 · "+(review["status"] as? String ?? "审核中"),
+                                           review["rationale"] as? String ?? ""))
+                }
+            case "turn/completed":
+                let turn = p["turn"] as? JSON ?? [:]
+                let error = turn["error"] as? JSON
+                stream.yield(turn["status"] as? String == "completed" ? .complete :
+                    .failure(error?["message"] as? String ?? "本轮未完成"))
+                return true
+            default: break
+            }
+            return false
+        }
+        if let error = obj["error"] as? JSON {
+            stream.yield(.failure(error["message"] as? String ?? "Codex 请求失败"))
+            return true
+        }
+        let result = obj["result"] as? JSON ?? [:]
+        switch obj["id"] as? Int {
+        case 1:
+            try send("initialized", nil, [:])
+            if prompt == nil {
+                try send("model/list", 2, [:])
+            } else {
+                var params = settings
+                params["sandbox"] = "workspace-write"
+                try send(thread == nil ? "thread/start" : "thread/resume", 3, params)
+            }
+        case 2:
+            let rows = result["data"] as? [JSON] ?? []
+            models += try JSONDecoder().decode([ModelOption].self, from: JSONSerialization.data(withJSONObject: rows))
+            if let cursor = result["nextCursor"] as? String {
+                try send("model/list", 2, ["cursor": cursor])
+            } else {
+                stream.yield(.models(models))
+                return true
+            }
+        case 3:
+            guard let key = (result["thread"] as? JSON)?["id"] as? String, let prompt else {
+                stream.yield(.failure("未收到 Codex 会话 ID"))
+                return true
+            }
+            thread = key
+            stream.yield(.thread(key))
+            var params = settings
+            params["input"] = [["type": "text", "text": prompt]]
+            params["effort"] = options.effort
+            try send("turn/start", 4, params)
+        default: break
+        }
+        return false
+    }
+
+    func request(_ method: String, _ id: Any, _ p: JSON) throws {
+        let title: String
+        var yes: JSON = ["decision": "accept"], no: JSON = ["decision": "decline"]
+        switch method {
+        case "item/commandExecution/requestApproval": title = "批准执行命令？"
+        case "item/fileChange/requestApproval": title = "批准文件变更？"
+        case "item/permissions/requestApproval":
+            title = "授予以下权限至本轮结束？"
+            yes = ["permissions": p["permissions"] as? JSON ?? [:], "scope": "turn"]
+            no = ["permissions": JSON(), "scope": "turn"]
+        case "mcpServer/elicitation/request":
+            title = "批准 MCP 请求？"
+            yes = ["action": "accept", "content": JSON()]
+            no = ["action": "decline"]
+            if p["mode"] as? String == "url" || !((p["requestedSchema"] as? JSON)?["properties"] as? JSON ?? [:]).isEmpty {
+                try writer.write(contentsOf: Self.line(["id": id, "result": no]))
+                stream.yield(.activity(UUID().uuidString, "已拒绝暂不支持的 MCP 表单或登录请求", ""))
+                return
+            }
+        default:
+            try writer.write(contentsOf: Self.line(["id": id, "error": ["code": -32601, "message": "Unsupported: "+method]]))
+            return
+        }
+        let accept = try Self.line(["id": id, "result": yes])
+        let decline = try Self.line(["id": id, "result": no])
+        let patch = patches[p["itemId"] as? String ?? ""] ?? ""
+        let summary = ["reason", "message", "command", "cwd", "grantRoot"]
+        var lines = summary.compactMap { p[$0] as? String }
+        if !patch.isEmpty { lines.append(patch) }
+        let excluded = summary + ["threadId", "turnId", "itemId", "startedAtMs"]
+        let fields = p.filter { !excluded.contains($0.key) && !($0.value is NSNull) &&
+            ($0.key != "commandActions" || p["command"] as? String == nil) }
+        let data = try JSONSerialization.data(withJSONObject: fields, options: [.prettyPrinted,.sortedKeys,.withoutEscapingSlashes])
+        if !fields.isEmpty { lines.append(String(decoding: data, as: UTF8.self)) }
+        let detail = lines.joined(separator: "\n\n")
+        stream.yield(.approval(Approval(title: title, detail: detail) { [writer, stream] allow in
+            do { try writer.write(contentsOf: allow ? accept : decline) }
+            catch {
+                stream.yield(.failure("无法发送审批结果：" + error.localizedDescription))
+                stream.finish()
+            }
+        }))
     }
 }

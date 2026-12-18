@@ -12,6 +12,7 @@ struct Chat: Identifiable, Codable {
     var id = UUID()
     let directory: String
     var thread: String?
+    var options: Options?
     var draft = ""
     var messages: [Message] = []
     var folder: String { URL(fileURLWithPath: directory).lastPathComponent }
@@ -26,6 +27,29 @@ final class Store {
     var chats: [Chat] = []
     var selected: UUID?
     var running: [UUID: Task<Void, Never>] = [:]
+    var approvals: [UUID: [Approval]] = [:]
+    var models: [ModelOption] = []
+    var modelError: String?
+
+    func loadModels() async {
+        modelError = nil
+        for await event in Codex.run(directory: NSHomeDirectory(), thread: nil, prompt: nil, binary: binary) {
+            switch event {
+            case .models(let list):
+                models = list
+                if list.isEmpty { modelError = "没有可用模型" }
+            case .failure(let error): modelError = error
+            default: break
+            }
+        }
+    }
+
+    func decide(_ id: UUID, _ request: Approval, allow: Bool) {
+        guard approvals[id]?.first == request else { return }
+        approvals[id]?.removeFirst()
+        request.respond(allow)
+    }
+
     var issue: String?
     private let file: URL
     private var canWrite = true
@@ -83,6 +107,7 @@ final class Store {
     func stop(_ id: UUID) {
         guard let task = running.removeValue(forKey: id),
               let i = chats.firstIndex(where: { $0.id == id }) else { return }
+        approvals[id] = nil
         task.cancel()
         chats[i].messages.append(Message(kind: .notice, text: "已停止。已执行的操作可能仍然生效。"))
         save()
@@ -90,6 +115,7 @@ final class Store {
 
     func send(_ id: UUID) {
         guard running[id] == nil, let i = chats.firstIndex(where: { $0.id == id }) else { return }
+        let options = chats[i].options ?? Options()
         let prompt = chats[i].draft
         guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let directory = chats[i].directory, thread = chats[i].thread
@@ -99,9 +125,11 @@ final class Store {
         running[id] = Task {
             guard !Task.isCancelled else { return }
             var items: [String: Int] = [:]
-            for await event in Codex.run(directory: directory, thread: thread, prompt: prompt, binary: binary) {
+            for await event in Codex.run(directory: directory, thread: thread, prompt: prompt, options: options, binary: binary) {
                 guard !Task.isCancelled, let index = chats.firstIndex(where: { $0.id == id }) else { return }
                 switch event {
+                case .approval(let request): approvals[id, default: []].append(request)
+                case .models: break
                 case .thread(let key): chats[index].thread = key
                 case .failure(let error):
                     chats[index].messages.append(Message(kind: .notice, text: error))
@@ -129,7 +157,10 @@ final class Store {
                 }
                 save()
             }
-            if !Task.isCancelled { running[id] = nil }
+            if !Task.isCancelled {
+                approvals[id] = nil
+                running[id] = nil
+            }
         }
     }
 }

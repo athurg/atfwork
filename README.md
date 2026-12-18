@@ -8,6 +8,13 @@
 
 默认查找 `~/.local/bin`、`/opt/homebrew/bin`、`/usr/local/bin` 和应用 PATH 中的 codex。登录失效时请在终端运行 `codex login`。
 
+## 会话设置
+
+在输入框上方选择模型、思考深度与审批方式。每个会话独立保存，下一轮生效。模型和支持的深度来自本机 Codex。选择默认模型时沿用 Codex 配置，单独指定深度会同时选定模型列表中的默认模型。
+
+- 请求批准（默认）会在 Codex 请求额外授权时显示审批卡片。工作区内已获许可的操作可直接执行。
+- 帮我批准会将支持的请求交给 Codex 自动评估，可能批准或拒绝。仍需人工处理的请求会显示卡片。暂不支持填写 MCP 表单或跳转登录，此类请求会被拒绝。
+
 ## 用 ATFWork 迭代自身
 
 新建会话，选择本仓库根目录。可以直接在对话里要求 Codex 修改源码，执行以下测试和构建命令。
@@ -23,6 +30,5 @@
 
 - Sources/ATFWork/App.swift 负责窗口、目录切换入口、富文本和代码块展示。
 - Store.swift 管理会话、草稿、并发任务和历史。历史与命令输出以明文保存在 `~/Library/Application Support/ATFWork/chats.json`，请注意其中可能有敏感内容。每条命令最多展示和保存前 32000 个字符。
-- Codex.swift 在指定目录运行 `codex exec --json --skip-git-repo-check -s workspace-write -C <目录> -`，消息经标准输入传入。后续轮次在末尾的短横线之前加入 `resume <线程 ID>`。续聊依赖本机 Codex 保留的线程记录。
-- 按 CLI JSONL 事件更新消息，支持基础行内 Markdown 和围栏代码块。非交互执行不提供终端斜杠命令或提权审批，超出沙箱权限的操作可能失败。
-- Tests/ATFWorkTests 使用临时可执行脚本验证进程通信与会话恢复，测试不消耗模型额度。
+- Codex.swift 通过 codex app-server 的标准输入输出进行 JSON-RPC 通信。使用 thread/start 或 thread/resume 后调用 turn/start，保持 workspace-write 沙箱与 on-request 审批策略。两种模式分别设置 approvalsReviewer 为 user 或 auto_review。
+- Tests/ATFWorkTests 使用临时脚本模拟服务，覆盖并发、续聊、审批和模型设置，无需模型额度。
