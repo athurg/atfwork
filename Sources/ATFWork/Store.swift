@@ -43,7 +43,7 @@ struct Chat: Identifiable, Codable {
     var title: String {
         guard let first = messages.first(where: { $0.kind == .user }) else { return "新会话" }
         if first.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "图片" }
-        return String(first.text.prefix(48)).replacingOccurrences(of: "\n", with: " ")
+        return String(first.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48)).replacingOccurrences(of: "\n", with: " ")
     }
 }
 

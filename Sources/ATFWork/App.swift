@@ -109,21 +109,16 @@ struct Sidebar: View {
     @Bindable var store: Store
     @State private var showingResetTimes = false
     @State private var collapsed: Set<String> = []
+    @State private var temporaryExpanded = true
+    @State private var hoveredChat: UUID?
 
     var body: some View {
         let groups = store.groupedChats
         List(selection: $store.selected) {
-            Button("新建会话", systemImage: "square.and.pencil") { store.begin() }
-                .help("新建会话 (⌘N)")
-            Section {
+            DisclosureGroup(isExpanded: $temporaryExpanded) {
                 rows(groups[nil] ?? [])
-            } header: {
-                HStack {
-                    Text("临时会话")
-                    Spacer()
-                    Button("新建临时会话", systemImage: "plus") { store.begin() }
-                        .labelStyle(.iconOnly).help("新建临时会话")
-                }
+            } label: {
+                groupLabel("临时会话", icon: "clock", directory: nil)
             }
             Section("项目会话") {
                 ForEach(store.projects, id: \.self) { path in
@@ -141,7 +136,6 @@ struct Sidebar: View {
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
-                Divider()
                 HStack {
                     Text(showingResetTimes && store.quota != nil ? "重置时间 · 剩余额度" : "订阅剩余额度")
                     Spacer()
@@ -165,8 +159,10 @@ struct Sidebar: View {
             }
             .font(.caption)
             .padding(.horizontal, 14)
+            .padding(.top, 6)
             .padding(.bottom, 12)
             .background(.bar)
+            .overlay(alignment: .top) { Divider() }
             .contentShape(Rectangle())
             .hoverBackground(0)
             .onHover { showingResetTimes = $0 }
@@ -174,21 +170,36 @@ struct Sidebar: View {
         .buttonStyle(.borderless)
         .onChange(of: store.selected) {
             if let chat = store.chats.first(where: { $0.id == store.selected }) {
-                collapsed.remove(chat.directory)
+                if chat.isTemporary { temporaryExpanded = true }
+                else { collapsed.remove(chat.directory) }
             }
         }
+    }
+
+    private func groupLabel(_ title: String, icon: String, directory: String?) -> some View {
+        let hint = directory == nil ? "新建临时会话" : "在此项目中新建会话"
+        return HStack(spacing: 4) {
+            Label(title, systemImage: icon)
+                .lineLimit(1).truncationMode(.middle).help(directory ?? title)
+            Spacer(minLength: 0)
+            Button { store.begin(in: directory) } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(hint)
+            .help(hint)
+            .hoverBackground(0)
+        }
+        .hoverBackground()
     }
 
     private func projectLabel(_ path: String) -> some View {
         let url = URL(fileURLWithPath: path)
         let duplicate = store.projects.contains { $0 != path && URL(fileURLWithPath: $0).lastPathComponent == url.lastPathComponent }
-        return HStack {
-            Label(duplicate ? path : url.lastPathComponent, systemImage: "folder")
-                .lineLimit(1).truncationMode(.middle).help(path)
-            Spacer()
-            Button("新建会话", systemImage: "plus") { store.begin(in: path) }
-                .labelStyle(.iconOnly).help("在此项目中新建会话")
-        }
+        return groupLabel(duplicate ? path : url.lastPathComponent, icon: "folder", directory: path)
         .contextMenu {
             Button("在此项目中新建会话") { store.begin(in: path) }
             if let i = store.projects.firstIndex(of: path) {
@@ -216,24 +227,83 @@ struct Sidebar: View {
                     ProgressView().controlSize(.mini)
                 }
             }
-            .padding(.vertical, 4).tag(chat.id).help(chat.title)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+            .tag(chat.id)
+            .help(chat.title)
+            .onHover { inside in
+                if inside { hoveredChat = chat.id }
+                else if hoveredChat == chat.id { hoveredChat = nil }
+            }
+            .listRowBackground(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(hoveredChat == chat.id && store.selected != chat.id ? 0.09 : 0))
+                    .padding(.horizontal, 10)
+                    .animation(.easeOut(duration: 0.12), value: hoveredChat == chat.id)
+            )
         }
     }
 }
 
 struct Workspace: View {
     @Bindable var store: Store
+    @State private var columns: NavigationSplitViewVisibility = .all
+
     var body: some View {
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             Sidebar(store: store)
-                .navigationSplitViewColumnWidth(min: 195, ideal: 245, max: 360)
+                .toolbar(removing: .sidebarToggle)
+                .navigationSplitViewColumnWidth(min: 260, ideal: 270, max: 360)
         } detail: {
-            if let i = store.chats.firstIndex(where: { $0.id == store.selected }) {
-                Conversation(chat: $store.chats[i], store: store).id(store.chats[i].id)
-            } else {
-                NewConversation(store: store)
+            Group {
+                if let i = store.chats.firstIndex(where: { $0.id == store.selected }) {
+                    Conversation(chat: $store.chats[i], store: store).id(store.chats[i].id)
+                } else {
+                    NewConversation(store: store)
+                }
+            }
+            .overlay(alignment: .top) {
+                if currentDirectory != nil {
+                    // Extend only the detail column's background into the title bar.
+                    Divider()
+                        .background(Color(nsColor: .windowBackgroundColor), ignoresSafeAreaEdges: .top)
+                        .allowsHitTesting(false)
+                }
             }
         }
+        .toolbar(.visible, for: .windowToolbar)
+        .toolbarBackground(.hidden, for: .windowToolbar)
+        .toolbar {
+            if let path = currentDirectory {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button {
+                        openDirectory(path, with: "com.apple.Terminal", name: "终端")
+                    } label: {
+                        Image(systemName: "terminal")
+                    }
+                    .accessibilityLabel("在终端中打开")
+                    .help("在终端中打开当前目录")
+                    .hoverBackground()
+                    Button {
+                        openDirectory(path, with: "com.apple.finder", name: "Finder")
+                    } label: {
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: "/System/Library/CoreServices/Finder.app"))
+                            .renderingMode(.original).resizable().frame(width: 20, height: 20)
+                    }
+                    .accessibilityLabel("在 Finder 中打开")
+                    .help("在 Finder 中打开当前目录")
+                    .hoverBackground()
+                }
+            } else {
+                // macOS collapses an empty toolbar even when visibility is explicit.
+                ToolbarItem(placement: .primaryAction) {
+                    Color.clear.frame(width: 1, height: 20)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .background(TitlebarControls(columns: $columns, store: store))
         .frame(minWidth: 730, minHeight: 490)
         .onChange(of: store.selected, initial: true) { store.checkDirectory(store.selected) }
         .alert("临时目录已不可用", isPresented: Binding(
@@ -248,6 +318,33 @@ struct Workspace: View {
         .alert(Edition.name, isPresented: Binding(get: { store.issue != nil }, set: { if !$0 { store.issue = nil } })) {
             Button("确定") { store.issue = nil }
         } message: { Text(store.issue ?? "") }
+    }
+
+    private var currentDirectory: String? {
+        guard let id = store.selected else { return nil }
+        return store.chats.first { $0.id == id }?.directory
+    }
+
+    private func openDirectory(_ path: String, with identifier: String, name: String) {
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        var isFolder: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isFolder), isFolder.boolValue else {
+            store.issue = "目录不存在或无法访问。\n" + directory.path
+            return
+        }
+        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) else {
+            store.issue = "找不到" + name
+            return
+        }
+        Task {
+            do {
+                let config = NSWorkspace.OpenConfiguration()
+                config.activates = true
+                _ = try await NSWorkspace.shared.open([directory], withApplicationAt: app, configuration: config)
+            } catch {
+                store.issue = "无法使用" + name + "打开目录。\n" + error.localizedDescription
+            }
+        }
     }
 }
 
@@ -288,8 +385,9 @@ struct NewConversation: View {
                 .id(store.pending.directory)
         }
         .frame(maxWidth: 720).frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle("新建会话")
-        .navigationSubtitle(Edition.name)
+        .ignoresSafeArea(.container, edges: .top)
+        .navigationTitle("")
+        .navigationSubtitle("")
     }
 }
 
@@ -445,14 +543,8 @@ struct Conversation: View {
             .onChange(of: chat.draft) { store.scheduleSave() }
             if let usage = chat.usage { UsageFooter(usage: usage).padding(.top, -8) }
         }
-        .navigationTitle(chat.isTemporary ? "临时会话" : chat.folder)
-        .navigationSubtitle([Edition.current == Edition.developmentID ? "DEV" : nil,
-                             chat.isTemporary ? nil : chat.directory].compactMap { $0 }.joined(separator: " · "))
-        .toolbar {
-            Button("在访达中打开", systemImage: "folder") {
-                NSWorkspace.shared.open(URL(fileURLWithPath: chat.directory))
-            }
-        }
+        .navigationTitle(chat.title)
+        .navigationSubtitle(chat.isTemporary ? "" : chat.directory)
     }
 }
 
