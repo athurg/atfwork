@@ -3,13 +3,13 @@ set -eu
 cd "${0:A:h}"
 case "${1:-release}" in
     release) name=ATFWork; identifier=local.atfwork.mac; icon=ATFWork ;;
-    dev) name="ATFWork Dev"; identifier=local.atfwork.mac.dev; icon=ATFWorkDev ;;
+    dev) name="ATFWorkDev"; identifier=local.atfwork.mac.dev; icon=ATFWorkDev ;;
     *) echo "用法: ./build.sh [release|dev]" >&2; exit 2 ;;
 esac
 ./swift-local build -c release -debug-info-format none
 bin=$(./swift-local build -c release -debug-info-format none --show-bin-path)
 revision=$(git rev-parse HEAD 2>/dev/null || true)
-version=1.1.1
+version=1.2.0
 if [[ "${GITHUB_REF_TYPE:-}" == tag && "${GITHUB_REF_NAME:-}" =~ '^v?[0-9]+[.][0-9]+[.][0-9]+$' ]]; then
     version=${GITHUB_REF_NAME#v}
 fi
@@ -45,5 +45,5 @@ PLIST
 
 package_app "$name" "$identifier" "$icon" ATFWork
 if [[ "${1:-release}" == dev ]]; then
-    package_app "Restart ATFWork Dev" local.atfwork.mac.restartdev ATFWorkDev RestartDev
+    package_app "RestartATFWorkDev" local.atfwork.mac.restartdev ATFWorkDev RestartDev
 fi

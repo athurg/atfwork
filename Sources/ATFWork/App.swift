@@ -733,6 +733,7 @@ struct MessageInput: View {
     @Binding var images: [Attachment]?
     @Binding var settings: Options?
     var editingDefaults = false
+    var suggestion: Binding<String?> = .constant(nil)
     let busy: Bool
     let action: () -> Void
     @State private var preview = false
@@ -764,14 +765,24 @@ struct MessageInput: View {
                     MarkdownView(text, directory: directory).frame(maxWidth: .infinity, alignment: .leading)
                 }.frame(height: 160).textSelection(.enabled).padding(5)
             } else {
-                Composer(text: $text, images: $images, error: $error) {
-                    if !busy { action() }
-                }
-                .overlay(alignment: .topLeading) {
+                let hint = !busy && text.isEmpty && images?.isEmpty != false ? suggestion.wrappedValue : nil
+                ZStack(alignment: .topLeading) {
                     if text.isEmpty {
-                        Text(busy ? "准备下一条消息…" : "给 Codex 发送消息…")
-                            .foregroundStyle(.tertiary)
-                            .padding(.top, 7).padding(.leading, 5).allowsHitTesting(false)
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(verbatim: hint ?? (busy ? "准备下一条消息…" : "给 Codex 发送消息…"))
+                                .fixedSize(horizontal: false, vertical: true)
+                            if hint != nil {
+                                Text("Tab ⇥").font(.caption).fixedSize()
+                                    .padding(.horizontal, 5).padding(.vertical, 2)
+                                    .overlay(RoundedRectangle(cornerRadius: 4).stroke(.quaternary))
+                            }
+                        }
+                        .foregroundStyle(hint == nil ? .tertiary : .secondary)
+                        .padding(.horizontal, 5).padding(.vertical, 7).allowsHitTesting(false)
+                    }
+                    Composer(text: $text, images: $images, error: $error,
+                             suggestion: hint == nil ? .constant(nil) : suggestion) {
+                        if !busy { action() }
                     }
                 }
                 .frame(minHeight: 44, alignment: .top)
@@ -904,10 +915,12 @@ struct Conversation: View {
                     .id(request.id)
                     .frame(maxWidth: 800).padding(.horizontal, 24)
             }
-            MessageInput(store: store, directory: chat.directory, text: $chat.draft, images: $chat.draftImages, settings: $chat.options, busy: busy) {
+            MessageInput(store: store, directory: chat.directory, text: $chat.draft, images: $chat.draftImages, settings: $chat.options,
+                         suggestion: $chat.suggestion, busy: busy) {
                 if busy { store.stop(chat.id) } else { store.send(chat.id) }
             }
             .onChange(of: chat.options) { store.save() }
+            .onChange(of: chat.suggestion) { store.scheduleSave() }
             .onChange(of: chat.draftImages) { store.scheduleSave() }
             .onChange(of: chat.draft) { store.scheduleSave() }
             if let usage = chat.usage { UsageFooter(usage: usage).padding(.top, -8) }
@@ -954,15 +967,16 @@ struct MessageRow: View {
                     .frame(maxWidth: 560, alignment: .trailing).padding(.leading, 44)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             case .assistant:
-                MarkdownView(message.text, directory: directory)
+                let reply = message.replyText
+                MarkdownView(reply, directory: directory)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.trailing, 22)
                     .overlay(alignment: .topTrailing) {
-                        CopyButton(text: message.text).opacity(hovering ? 1 : 0)
+                        CopyButton(text: reply).opacity(hovering ? 1 : 0)
                     }
                     .onHover { hovering = $0 }
-                    .contextMenu { Button("复制回复") { copyText(message.text) } }
+                    .contextMenu { Button("复制回复") { copyText(reply) } }
             case .activity:
                 EmptyView()
             case .notice:

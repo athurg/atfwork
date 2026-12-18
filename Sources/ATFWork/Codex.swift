@@ -322,6 +322,13 @@ private struct Session {
                 try send("model/list", 2, [:])
             } else {
                 var params = settings
+                params["developerInstructions"] = """
+                At the end of each final answer, append a separate last line in this exact format:
+                <!--atf-next:ONE SHORT FOLLOW-UP PROMPT-->
+                Replace the placeholder with one concrete, useful next message written from the user's
+                perspective in their language, under 100 characters, plain text. Do not assume permission
+                for sensitive actions. Omit this line when the user requires exact output or a strict format.
+                """
                 params["sandbox"] = "workspace-write"
                 try send(thread == nil ? "thread/start" : "thread/resume", 3, params)
             }

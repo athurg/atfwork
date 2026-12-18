@@ -4,6 +4,7 @@ struct Composer: NSViewRepresentable {
     @Binding var text: String
     @Binding var images: [Attachment]?
     @Binding var error: String?
+    @Binding var suggestion: String?
     let submit: () -> Void
 
     final class Editor: NSTextView {
@@ -12,6 +13,22 @@ struct Composer: NSViewRepresentable {
         override func didChangeText() {
             super.didChangeText()
             parent?.text = string
+        }
+
+        private var availableSuggestion: String? {
+            guard string.isEmpty, !hasMarkedText(), let parent, parent.text.isEmpty,
+                  parent.images?.isEmpty != false else { return nil }
+            return parent.suggestion
+        }
+
+        override func insertTab(_ sender: Any?) {
+            guard let prompt = availableSuggestion else { return super.insertTab(sender) }
+            insertText(prompt, replacementRange: selectedRange())
+        }
+
+        override func cancelOperation(_ sender: Any?) {
+            guard availableSuggestion != nil else { return super.cancelOperation(sender) }
+            parent?.suggestion = nil
         }
 
         override func insertNewline(_ sender: Any?) {

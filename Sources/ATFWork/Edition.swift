@@ -5,12 +5,12 @@ enum Edition {
     static let developmentID = "local.atfwork.mac.dev"
     static let current = Bundle.main.bundleIdentifier ?? developmentID
 
-    static func name(for identifier: String) -> String {
+    static func directoryName(for identifier: String) -> String {
         identifier == developmentID ? "ATFWork Dev" : "ATFWork"
     }
 
-    static let name = name(for: current)
-    static let directory = URL.applicationSupportDirectory.appending(path: name)
+    static let name = current == developmentID ? "ATFWorkDev" : "ATFWork"
+    static let directory = URL.applicationSupportDirectory.appending(path: directoryName(for: current))
 }
 
 // Keep this descriptor open for the lifetime of the app. The kernel releases

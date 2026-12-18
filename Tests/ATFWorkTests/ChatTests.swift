@@ -88,6 +88,7 @@ import AppKit
     token=os.path.basename(os.getcwd())
     resume=r["method"]=="thread/resume"
     a=r["params"]
+    assert "<!--atf-next:" in a["developerInstructions"]
     assert a["sandbox"]=="workspace-write" and os.path.samefile(a["cwd"],os.getcwd())
     assert a["approvalPolicy"]=="on-request"
     if resume:
@@ -137,7 +138,7 @@ import AppKit
         send(method="item/agentMessage/delta",params=dict(itemId="1",delta=part))
     if prompt=="wait":
         read()
-    send(method="item/completed",params=dict(item=dict(id="1",type="agentMessage",text=("resumed " if resume else "")+prompt)))
+    send(method="item/completed",params=dict(item=dict(id="1",type="agentMessage",text=("resumed " if resume else "")+prompt+"\n<!--atf-next:What next?-->")))
     send(method="turn/completed",params=dict(turn=dict(status="completed")))
     """#.write(to: tool, atomically: true, encoding: .utf8)
     try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
@@ -178,9 +179,11 @@ import AppKit
     let restored = Store(file: file, binary: tool.path)
     let id = restored.chats[0].id
     let image = Attachment(id: UUID())
+    #expect(restored.chats[0].suggestion == "What next?")
     restored.chats[0].draftImages = [image]
     restored.chats[0].draft = "again"
     restored.send(id)
+    #expect(restored.chats[0].suggestion == nil)
     await restored.running[id]?.value
     #expect(restored.chats[0].messages.last?.text == "resumed again")
     restored.create(folders[0].path)
@@ -306,8 +309,8 @@ import AppKit
 @Test func independentEditionLocks() throws {
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let release = root.appending(path: Edition.name(for: "local.atfwork.mac"))
-    let dev = root.appending(path: Edition.name(for: "local.atfwork.mac.dev"))
+    let release = root.appending(path: Edition.directoryName(for: "local.atfwork.mac"))
+    let dev = root.appending(path: Edition.directoryName(for: "local.atfwork.mac.dev"))
     #expect(release.lastPathComponent == "ATFWork")
     #expect(dev.lastPathComponent == "ATFWork Dev")
     do {
@@ -435,12 +438,12 @@ func macPasteboard() throws {
     let view = MarkdownView(source, directory: "/tmp")
     let app = try #require(view.blocks.first?.standaloneFile)
     #expect(app.lastPathComponent == "ATFWork Dev.app")
-    let restart = "[重新打开开发版](file:///tmp/Restart%20ATFWork%20Dev.app)"
+    let restart = "[重新打开开发版](file:///tmp/RestartATFWorkDev.app)"
     let release = "[打开正式版](file:///tmp/ATFWork.app)"
     let buttons = MarkdownView("🟠 " + restart + "　🔵 " + release)
     let links = buttons.blocks.flatMap(\.appLinks)
     #expect(links.map(\.title) == ["重新打开开发版", "打开正式版"])
-    #expect(links.map { $0.url.lastPathComponent } == ["Restart ATFWork Dev.app", "ATFWork.app"])
+    #expect(links.map { $0.url.lastPathComponent } == ["RestartATFWorkDev.app", "ATFWork.app"])
     #expect(MarkdownView(restart).blocks.first?.appLinks.count == 1)
     #expect(MarkdownView("正文 " + restart).blocks.first?.appLinks.isEmpty == true)
     #expect(MarkdownView("正文 " + source).blocks.first?.standaloneFile == nil)
@@ -711,4 +714,39 @@ func macPasteboard() throws {
     progress.change("review", label: nil, tool: false)
     #expect(progress.status == "搜索")
     #expect(progress.toolCount == 2)
+}
+
+@Test func followUpStreamingAndExtraction() {
+    var reply = Message(kind: .assistant, text: "正文\n")
+    for character in "<!--atf-next:能举个例子吗？-->" {
+        reply.text.append(character)
+        #expect(reply.replyText == "正文")
+    }
+    #expect(reply.extractSuggestion() == "能举个例子吗？")
+    #expect(reply.text == "正文")
+
+    let code = "示例\n```html\n<!--atf-next:example-->\n```"
+    var normal = Message(kind: .assistant, text: code)
+    #expect(normal.extractSuggestion() == nil)
+    #expect(normal.text == code)
+}
+
+@MainActor @Test func tabAcceptsSuggestionWithoutSending() {
+    let editor = Composer.Editor(frame: NSRect(x: 0, y: 0, width: 400, height: 80))
+    var draft = ""
+    var hint: String? = "下一步怎么做？"
+    var sent = false
+    editor.parent = Composer(text: .init(get: { draft }, set: { draft = $0 }),
+                             images: .constant(nil), error: .constant(nil),
+                             suggestion: .init(get: { hint }, set: { hint = $0 })) { sent = true }
+    editor.cancelOperation(nil)
+    #expect(hint == nil)
+    #expect(draft.isEmpty)
+    hint = "能举个例子吗？"
+    editor.insertTab(nil)
+    #expect(draft == hint)
+    #expect(editor.selectedRange().location == draft.utf16.count)
+    #expect(!sent)
+    editor.insertTab(nil)
+    #expect(draft == "能举个例子吗？\t")
 }

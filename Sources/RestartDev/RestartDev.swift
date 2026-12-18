@@ -7,7 +7,7 @@ struct RestartDev {
     @MainActor static func main() async {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
-        let target = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("ATFWork Dev.app")
+        let target = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("ATFWorkDev.app")
         let identifier = "local.atfwork.mac.dev"
         guard Bundle(url: target)?.bundleIdentifier == identifier,
               let executable = Bundle(url: target)?.executablePath,

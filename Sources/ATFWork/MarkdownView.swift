@@ -164,7 +164,7 @@ struct MarkdownView: View {
     private func launchButtons(_ links: [(title: String, url: URL)]) -> some View {
         ForEach(links.indices, id: \.self) { index in
             let link = links[index]
-            let restart = link.url.lastPathComponent == "Restart ATFWork Dev.app"
+            let restart = link.url.lastPathComponent == "RestartATFWorkDev.app"
             Button { openFile(link.url) } label: {
                 Label {
                     Text(verbatim: link.title)

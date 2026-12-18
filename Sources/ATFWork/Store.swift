@@ -11,6 +11,30 @@ struct Message: Identifiable, Codable {
     var timestamp: Date? = Date()
     var elapsed: TimeInterval?
 
+    // Hide the metadata line even when a streaming delta splits its opening marker.
+    private static let marker = "<!--atf-next:"
+    private var trailer: Substring? {
+        let end = text.lastIndex(where: { !$0.isWhitespace }).map { text.index(after: $0) } ?? text.startIndex
+        let body = text[..<end]
+        guard let newline = body.lastIndex(where: { $0.isNewline }) else { return nil }
+        let line = body[body.index(after: newline)...].drop(while: { $0.isWhitespace })
+        return line.hasPrefix(Self.marker) || Self.marker.hasPrefix(line) ? line : nil
+    }
+
+    var replyText: String {
+        guard elapsed == nil, let trailer else { return text }
+        return String(text[..<trailer.startIndex]).trimmingCharacters(in: .newlines)
+    }
+
+    mutating func extractSuggestion() -> String? {
+        guard kind == .assistant, let trailer, trailer.hasPrefix(Self.marker), trailer.hasSuffix("-->") else { return nil }
+        let prompt = trailer.dropFirst(Self.marker.count).dropLast(3).trimmingCharacters(in: .whitespaces)
+        let answer = String(text[..<trailer.startIndex]).trimmingCharacters(in: .newlines)
+        guard !answer.isEmpty else { return nil }
+        text = answer
+        return !prompt.isEmpty && prompt.count <= 160 ? prompt : nil
+    }
+
     var elapsedLabel: String? {
         guard let elapsed else { return nil }
         if elapsed < 1 { return "用时不到 1 秒" }
@@ -30,6 +54,7 @@ struct Chat: Identifiable, Codable {
     var thread: String?
     var usage: SessionUsage?
     var options: Options?
+    var suggestion: String?
     var draft = ""
     var draftImages: [Attachment]?
     var messages: [Message] = [] {
@@ -460,6 +485,7 @@ final class Store {
         checkDirectory(id)
         guard missingTemporary != id else { return }
         let directory = chats[i].directory, thread = chats[i].thread
+        chats[i].suggestion = nil
         chats[i].draft = ""
         chats[i].draftImages = nil
         chats[i].messages.append(Message(kind: .user, text: prompt, images: images))
@@ -509,7 +535,12 @@ final class Store {
                         chats[index].draft = prompt
                         chats[index].draftImages = images
                     }
-                case .complete: chats[index].finishTurn()
+                case .complete:
+                    if let last = chats[index].messages.indices.last, items.values.contains(last) {
+                        let suggestion = chats[index].messages[last].extractSuggestion()
+                        chats[index].suggestion = suggestion
+                    }
+                    chats[index].finishTurn()
                 case .activity, .reply:
                     let key: String
                     var message: Message

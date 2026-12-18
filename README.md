@@ -40,19 +40,19 @@ Return 发送，Shift Return 换行。连续的工具调用会合并为一组，
 
 ## 用 ATFWork 迭代自身
 
-在正式版里新建项目会话，选择本仓库根目录。修改代码后，先测试并构建橙色图标的开发版。
+在正式版里新建项目会话，选择本仓库根目录。修改代码后，日常只测试并构建带 DEV 角标的开发版 `ATFWorkDev.app`。
 
 ```sh
 ./swift-local test
 ./build.sh dev
-open "dist/Restart ATFWork Dev.app"
+open "dist/RestartATFWorkDev.app"
 ```
 
 正式版和开发版可以同时运行，每个版本只允许一个实例。开发版将会话保存在 `~/Library/Application Support/ATFWork Dev/chats.json`，正式版保存在 `~/Library/Application Support/ATFWork/chats.json`。两个版本选择相同目录时会操作同一批文件，请避免同时修改同一文件。
 
 两个版本分别将 Codex 子进程的 `CODEX_HOME` 和 `CODEX_SQLITE_HOME` 设为各自会话数据目录下的 `Codex` 文件夹。会话、数据库和用户配置各自独立，不会自动继承原有的 `config.toml` 和用户技能。原 Codex 目录（默认 `~/.codex`）存在 `auth.json` 时，通过符号链接沿用文件登录。应用不会从其他目录导入旧会话。
 
-开发版构建时会同时生成 `dist/Restart ATFWork Dev.app`。点击「重新打开开发版」会请求同目录的开发版正常退出，再启动新版本。正在执行的开发版任务会停止。开发版尚未运行时会直接启动。正式版保持运行。验证通过后执行 `./build.sh` 更新正式版。等本轮任务完成后退出正式版，再打开 `dist/ATFWork.app`。两版均使用本机签名，SwiftPM 缓存位于项目的 .build 目录。
+开发版构建时会同时生成 `dist/RestartATFWorkDev.app`。点击「重新打开开发版」会请求同目录的开发版正常退出，再启动新版本。正在执行的开发版任务会停止。开发版尚未运行时会直接启动。正式版保持运行。需要本地构建正式版时执行 `./build.sh` 更新正式版。等本轮任务完成后退出正式版，再打开 `dist/ATFWork.app`。两版均使用本机签名，SwiftPM 缓存位于项目的 .build 目录。
 
 ## 实现与边界
 
