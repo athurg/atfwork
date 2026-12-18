@@ -123,14 +123,30 @@ final class Store {
 
     var models: [ModelOption] = []
     var modelError: String?
+    var configuredModel: String?
+    var configuredEffort: String?
+    var defaultModelID: String? { configuredModel ?? models.first(where: { $0.isDefault })?.model }
+    var modelDirectory: String {
+        if let selected, let chat = chats.first(where: { $0.id == selected }) {
+            return chat.isTemporary ? NSHomeDirectory() : chat.directory
+        }
+        return pending.directory ?? NSHomeDirectory()
+    }
 
     func loadModels() async {
+        let directory = modelDirectory
         modelError = nil
-        for await event in Codex.run(directory: NSHomeDirectory(), thread: nil, prompt: nil, binary: binary) {
+        configuredModel = nil
+        configuredEffort = nil
+        for await event in Codex.run(directory: directory, thread: nil, prompt: nil, binary: binary) {
+            guard !Task.isCancelled, directory == modelDirectory else { return }
             switch event {
-            case .models(let list):
+            case .models(let list, let model, let effort):
+                configuredModel = model
+                configuredEffort = effort
                 models = list
                 if list.isEmpty { modelError = "没有可用模型" }
+                else if defaultModelID == nil { modelError = "Codex 未提供默认模型，请手动选择" }
             case .failure(let error): modelError = error
             default: break
             }

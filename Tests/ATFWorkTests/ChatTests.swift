@@ -29,6 +29,9 @@ import AppKit
         sys.exit()
     if r["method"]=="model/list":
         send(id=2,result={"data":[dict(model="test",displayName="Test",isDefault=True,defaultReasoningEffort="low",supportedReasoningEfforts=[dict(reasoningEffort="high")])]})
+        query=read()
+        assert query["method"]=="config/read" and os.path.samefile(query["params"]["cwd"],os.getcwd())
+        send(id=query["id"],result=dict(config=dict(model="configured",model_reasoning_effort="high")))
         sys.exit()
     token=os.path.basename(os.getcwd())
     resume=r["method"]=="thread/resume"
@@ -101,6 +104,10 @@ import AppKit
         #expect(chat.messages.last?.kind == .assistant)
     }
     await store.loadModels()
+    #expect(store.defaultModelID == "configured")
+    #expect(store.configuredEffort == "high")
+    store.configuredModel = nil
+    #expect(store.defaultModelID == "test")
     #expect(store.models.first?.supportedReasoningEfforts.first?.reasoningEffort == "high")
     store.chats[0].options = Options(model: "test", effort: "high", automatic: false)
     store.save()

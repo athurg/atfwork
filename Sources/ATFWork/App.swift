@@ -8,7 +8,7 @@ struct ATFWorkApp: App {
     var body: some Scene {
         Window(Edition.name, id: "main") {
             Workspace(store: store)
-                .task { await store.loadModels() }
+                .task(id: store.modelDirectory) { await store.loadModels() }
                 .task { await store.refreshQuota() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     for id in Array(store.running.keys) { store.stop(id) }
@@ -523,10 +523,9 @@ struct SessionControls: View {
     @Binding var settings: Options?
     let store: Store
     var options: Options { settings ?? Options() }
-    var model: ModelOption? {
-        store.models.first { $0.model == options.model } ??
-            (options.model == nil ? store.models.first(where: { $0.isDefault }) : nil)
-    }
+    var modelID: String? { options.model ?? store.defaultModelID }
+    var model: ModelOption? { store.models.first { $0.model == modelID } }
+    var modelName: String { model?.displayName ?? modelID ?? (store.modelError == nil ? "读取模型…" : "模型不可用") }
     func update(_ change: (inout Options) -> Void) {
         var value = options
         change(&value)
@@ -536,6 +535,21 @@ struct SessionControls: View {
         guard let key else { return "默认深度" }
         return ["none":"关闭","minimal":"最低","low":"低","medium":"中","high":"高","xhigh":"极高"][key] ?? key
     }
+    private var modelMenu: some View {
+        Menu {
+            Button("跟随 Codex 配置（\(store.defaultModelID ?? "自动")）") { update { $0.model = nil; $0.effort = nil } }
+            ForEach(store.models) { entry in
+                Button(entry.displayName) {
+                    update { $0.model = entry.model; $0.effort = entry.defaultReasoningEffort }
+                }
+            }
+            Divider()
+            Button("刷新模型列表") { Task { await store.loadModels() } }
+        } label: {
+            Label(modelName, systemImage: "bolt.fill").lineLimit(1)
+        }
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             Menu {
@@ -545,18 +559,12 @@ struct SessionControls: View {
                 Text(options.automatic ? "帮我批准" : "请求批准").foregroundStyle(.secondary)
             }.fixedSize().hoverBackground().help(options.automatic ? "Codex 根据风险自动批准或拒绝，部分请求仍需确认" : "需要审批时由你决定")
             Spacer(minLength: 0)
-            Menu {
-                Button("跟随 Codex 配置") { update { $0.model = nil; $0.effort = nil } }
-                ForEach(store.models) { entry in
-                    Button(entry.displayName) {
-                        update { $0.model = entry.model; $0.effort = entry.defaultReasoningEffort }
-                    }
-                }
-                Divider()
-                Button("刷新模型列表") { Task { await store.loadModels() } }
-            } label: {
-                Label(options.model.flatMap { model?.displayName ?? $0 } ?? "默认模型", systemImage: "bolt.fill").lineLimit(1)
-            }.help(store.modelError ?? "选择模型")
+            ViewThatFits(in: .horizontal) {
+                modelMenu.fixedSize()
+                modelMenu
+            }
+            .hoverBackground()
+            .help(store.modelError ?? "选择模型 · " + modelName)
             Menu {
                 Button("默认深度") { update { $0.effort = nil } }
                 ForEach(model?.supportedReasoningEfforts ?? [], id: \.reasoningEffort) { entry in
@@ -565,8 +573,8 @@ struct SessionControls: View {
                     }
                 }
             } label: {
-                Text(level(options.effort)).foregroundStyle(.secondary)
-            }.fixedSize().help("思考深度").disabled(model == nil)
+                Text(level(options.effort ?? (options.model == nil ? store.configuredEffort : nil) ?? model?.defaultReasoningEffort)).foregroundStyle(.secondary)
+            }.fixedSize().help("思考深度").hoverBackground().disabled(model == nil)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)

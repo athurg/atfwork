@@ -9,7 +9,7 @@ enum Event: Equatable, Sendable {
     case quota(Quota?)
     case failure(String), complete
 
-    case approval(Approval), models([ModelOption])
+    case approval(Approval), models([ModelOption], String?, String?)
 
     static func item(_ item: JSON) -> Event? {
         guard let id = item["id"] as? String else { return nil }
@@ -242,6 +242,11 @@ private struct Session {
             }
             return false
         }
+        if obj["id"] as? Int == 6 {
+            let config = (obj["result"] as? JSON)?["config"] as? JSON
+            stream.yield(.models(models, config?["model"] as? String, config?["model_reasoning_effort"] as? String))
+            return true
+        }
         // A slow or unsupported quota lookup must never interrupt a turn.
         if obj["id"] as? Int == 5 {
             let snapshot = Quota.parse(obj["result"] as? JSON ?? [:])
@@ -272,8 +277,7 @@ private struct Session {
             if let cursor = result["nextCursor"] as? String {
                 try send("model/list", 2, ["cursor": cursor])
             } else {
-                stream.yield(.models(models))
-                return true
+                try send("config/read", 6, ["cwd": directory, "includeLayers": false])
             }
         case 3:
             guard let key = (result["thread"] as? JSON)?["id"] as? String, let prompt else {
