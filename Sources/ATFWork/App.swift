@@ -231,6 +231,11 @@ struct Sidebar: View {
             .contentShape(Rectangle())
             .tag(chat.id)
             .help(chat.title)
+            .contextMenu {
+                Button("清除已授权权限") { store.clearGrants(chat.id) }
+                    .disabled(!store.hasGrants(chat.id))
+                    .help("清除本轮和本会话的自动批准记录，已授予的权限可能持续到本轮结束。")
+            }
             .onHover { inside in
                 if inside { hoveredChat = chat.id }
                 else if hoveredChat == chat.id { hoveredChat = nil }
@@ -568,6 +573,44 @@ struct MessageInput: View {
     }
 }
 
+private struct ApprovalCard: View {
+    let request: Approval
+    let decide: (ApprovalDecision) -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label(request.info.title, systemImage: "hand.raised").bold()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(verbatim: request.info.detail).lineSpacing(4).textSelection(.enabled)
+                    DisclosureGroup("技术详情", isExpanded: $expanded) {
+                        Text(verbatim: request.info.raw).font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                    }.foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: expanded ? 220 : 112)
+            if request.info.key != nil {
+                Text("仅自动批准相同请求。此轮到本次回复结束，会话授权在退出应用后失效。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack { actions }.fixedSize()
+                VStack(alignment: .leading) { actions }
+            }.frame(maxWidth: .infinity, alignment: .trailing)
+        }.padding(12).background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button("拒绝") { decide(.deny) }
+        if request.info.key != nil {
+            Button("批准整个会话") { decide(.session) }
+            Button("批准此轮") { decide(.turn) }
+        }
+        Button("批准此次") { decide(.once) }.buttonStyle(.borderedProminent)
+    }
+}
+
 struct Conversation: View {
     @Binding var chat: Chat
     let store: Store
@@ -613,19 +656,8 @@ struct Conversation: View {
                 }
             }
             if let request = store.approvals[chat.id]?.first {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Label(request.title, systemImage: "hand.raised").bold()
-                        Spacer()
-                        Button("拒绝") { store.decide(chat.id, request, allow: false) }
-                        Button("批准") { store.decide(chat.id, request, allow: true) }
-                            .buttonStyle(.borderedProminent)
-                    }
-                    ScrollView {
-                        Text(verbatim: request.detail).font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    }.frame(height: 112)
-                }.padding(12).background(.orange.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+                ApprovalCard(request: request) { store.decide(chat.id, request, $0) }
+                    .id(request.id)
                     .frame(maxWidth: 800).padding(.horizontal, 24)
             }
             MessageInput(store: store, directory: chat.directory, text: $chat.draft, images: $chat.draftImages, settings: $chat.options, busy: busy) {

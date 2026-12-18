@@ -78,13 +78,6 @@ struct ModelOption: Codable, Sendable, Equatable, Identifiable {
     var id: String { model }
 }
 
-struct Approval: Sendable, Equatable, Identifiable {
-    let id = UUID()
-    let title, detail: String
-    let respond: @Sendable (Bool) -> Void
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
-}
-
 struct Options: Codable, Equatable, Sendable {
     var model: String?
     var effort: String?
@@ -182,7 +175,7 @@ private struct Session {
     var latestQuota: Quota?
     var activeModel: String?
     var pendingUsage: TokenReport?
-    var patches: [String: String] = [:]
+    var patches: [String: [JSON]] = [:]
 
     func send(_ method: String, _ id: Int?, _ params: JSON) throws {
         var request: JSON = ["method": method, "params": params]
@@ -234,9 +227,9 @@ private struct Session {
                 }
             case "item/started", "item/completed":
                 if let item = p["item"] as? JSON, let event = Event.item(item) {
-                    if case let .activity(key, _, detail, _) = event, item["type"] as? String == "fileChange" {
+                    if case let .activity(key, _, _, _) = event, item["type"] as? String == "fileChange" {
                         let changes = item["changes"] as? [JSON] ?? []
-                        patches[key] = detail + "\n" + changes.compactMap { $0["diff"] as? String }.joined(separator: "\n")
+                        patches[key] = changes
                     }
                     stream.yield(event)
                 }
@@ -319,17 +312,14 @@ private struct Session {
     }
 
     func request(_ method: String, _ id: Any, _ p: JSON) throws {
-        let title: String
         var yes: JSON = ["decision": "accept"], no: JSON = ["decision": "decline"]
         switch method {
-        case "item/commandExecution/requestApproval": title = "批准执行命令？"
-        case "item/fileChange/requestApproval": title = "批准文件变更？"
+        case "item/commandExecution/requestApproval": break
+        case "item/fileChange/requestApproval": break
         case "item/permissions/requestApproval":
-            title = "授予以下权限至本轮结束？"
             yes = ["permissions": p["permissions"] as? JSON ?? [:], "scope": "turn"]
             no = ["permissions": JSON(), "scope": "turn"]
         case "mcpServer/elicitation/request":
-            title = "批准 MCP 请求？"
             yes = ["action": "accept", "content": JSON()]
             no = ["action": "decline"]
             if p["mode"] as? String == "url" || !((p["requestedSchema"] as? JSON)?["properties"] as? JSON ?? [:]).isEmpty {
@@ -343,17 +333,9 @@ private struct Session {
         }
         let accept = try Self.line(["id": id, "result": yes])
         let decline = try Self.line(["id": id, "result": no])
-        let patch = patches[p["itemId"] as? String ?? ""] ?? ""
-        let summary = ["reason", "message", "command", "cwd", "grantRoot"]
-        var lines = summary.compactMap { p[$0] as? String }
-        if !patch.isEmpty { lines.append(patch) }
-        let excluded = summary + ["threadId", "turnId", "itemId", "startedAtMs"]
-        let fields = p.filter { !excluded.contains($0.key) && !($0.value is NSNull) &&
-            ($0.key != "commandActions" || p["command"] as? String == nil) }
-        let data = try JSONSerialization.data(withJSONObject: fields, options: [.prettyPrinted,.sortedKeys,.withoutEscapingSlashes])
-        if !fields.isEmpty { lines.append(String(decoding: data, as: UTF8.self)) }
-        let detail = lines.joined(separator: "\n\n")
-        stream.yield(.approval(Approval(title: title, detail: detail) { [writer, stream] allow in
+        let changes = patches[p["itemId"] as? String ?? ""] ?? []
+        let info = try ApprovalInfo(method, p, directory: directory, changes: changes)
+        stream.yield(.approval(Approval(info: info) { [writer, stream] allow in
             do { try writer.write(contentsOf: allow ? accept : decline) }
             catch {
                 stream.yield(.failure("无法发送审批结果：" + error.localizedDescription))

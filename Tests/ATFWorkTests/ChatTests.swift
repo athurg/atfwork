@@ -70,6 +70,10 @@ import AppKit
         send(id=lookup["id"],result=dict(rateLimits=snapshot))
     if prompt=="wait":
         read()
+    if prompt.startswith("scope"):
+        for i in range(2):
+            send(method="item/commandExecution/requestApproval",id=i,params=dict(command="pwd",cwd=os.getcwd(),threadId=token,turnId=prompt,itemId=str(i)))
+            assert read()==dict(id=i,result=dict(decision="accept"))
     if prompt=="approve":
         for i,decision in enumerate(["decline","accept"]):
             send(method="item/commandExecution/requestApproval",id=i,params=dict(command="pwd",threadId=token))
@@ -142,11 +146,29 @@ import AppKit
             try await Task.sleep(for: .milliseconds(10))
         }
         let request = try #require(restored.approvals[approvalID]?.first)
-        #expect(request.detail.contains("pwd"))
-        restored.decide(approvalID, request, allow: allow)
+        #expect(request.info.detail.contains("pwd"))
+        restored.decide(approvalID, request, allow ? .once : .deny)
     }
     await restored.running[approvalID]?.value
     #expect(restored.chats[0].messages.last?.text == "approve")
+    restored.chats[0].options = Options(model: "test", effort: "high", automatic: false)
+    for (i, decision) in [ApprovalDecision.turn, .session, nil].enumerated() {
+        restored.chats[0].draft = "scope \(i)"
+        restored.send(approvalID)
+        if let decision {
+            for _ in 0..<200 where restored.approvals[approvalID]?.first == nil {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let request = try #require(restored.approvals[approvalID]?.first)
+            restored.decide(approvalID, request, decision)
+        }
+        for _ in 0..<200 where restored.running[approvalID] != nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        if restored.running[approvalID] != nil { restored.stop(approvalID) }
+        #expect(restored.chats[0].messages.last?.text == "resumed scope \(i)")
+        #expect(restored.hasGrants(approvalID) == (i > 0))
+    }
     restored.chats[1].draft = "ok"
     restored.chats[1].options = Options(model: "test", effort: "high", automatic: false)
     restored.send(other)
@@ -476,4 +498,35 @@ func macPasteboard() throws {
     #expect(UsageFormat.dollars(0.36) == "≈ $0.36")
     #expect(UsageFormat.dollars(1200) == "≈ $1.2K")
     #expect(UsageFormat.dollars(nil) == "暂无定价")
+}
+
+@MainActor @Test func scopedApprovals() throws {
+    let store = Store(file: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), binary: nil)
+    let chat = UUID(), other = UUID()
+    func request(_ app: String) throws -> Approval {
+        let params: JSON = ["serverName": "apps", "threadId": "a", "turnId": UUID().uuidString,
+                            "message": "Allow Computer Use to use \"\(app)\"?",
+                            "_meta": ["connector_id": "computer-use", "callId": UUID().uuidString,
+                                      "codex_approval_kind": "mcp_tool_call"]]
+        return Approval(info: try ApprovalInfo("mcpServer/elicitation/request", params, directory: "/tmp")) { _ in }
+    }
+    let first = try request("ATFWork Dev")
+    #expect(first.info.detail.contains("目标应用　ATFWork Dev"))
+    #expect(!first.info.detail.contains("callId"))
+    #expect(first.info.raw.contains("callId"))
+    store.enqueue(chat, first)
+    store.enqueue(chat, try request("ATFWork Dev"))
+    let safari = try request("Safari")
+    store.enqueue(chat, safari)
+    store.decide(chat, first, .session)
+    #expect(store.approvals[chat] == [safari])
+    store.enqueue(chat, try request("ATFWork Dev"))
+    #expect(store.approvals[chat] == [safari])
+    store.enqueue(other, first)
+    #expect(store.approvals[other] == [first])
+    store.clearGrants(chat)
+    store.enqueue(chat, first)
+    #expect(store.approvals[chat] == [safari, first])
+    let generic = try ApprovalInfo("mcpServer/elicitation/request", ["message": "Confirm?"], directory: "/tmp")
+    #expect(generic.key == nil)
 }

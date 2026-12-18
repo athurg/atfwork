@@ -154,10 +154,42 @@ final class Store {
         }
     }
 
-    func decide(_ id: UUID, _ request: Approval, allow: Bool) {
+    private var turnGrants: [UUID: Set<Data>] = [:]
+    private var sessionGrants: [UUID: Set<Data>] = [:]
+
+    func hasGrants(_ id: UUID) -> Bool {
+        turnGrants[id] != nil || sessionGrants[id] != nil
+    }
+
+    func clearGrants(_ id: UUID) {
+        turnGrants[id] = nil
+        sessionGrants[id] = nil
+    }
+
+    func enqueue(_ id: UUID, _ request: Approval) {
+        if let key = request.info.key,
+           turnGrants[id]?.contains(key) == true || sessionGrants[id]?.contains(key) == true {
+            request.respond(true)
+        } else {
+            approvals[id, default: []].append(request)
+        }
+    }
+
+    func decide(_ id: UUID, _ request: Approval, _ decision: ApprovalDecision) {
         guard approvals[id]?.first == request else { return }
         approvals[id]?.removeFirst()
-        request.respond(allow)
+        request.respond(decision != .deny)
+        guard let key = request.info.key else { return }
+        switch decision {
+        case .turn: turnGrants[id, default: []].insert(key)
+        case .session: sessionGrants[id, default: []].insert(key)
+        default: return
+        }
+        approvals[id]?.removeAll { pending in
+            guard pending.info.key == key else { return false }
+            pending.respond(true)
+            return true
+        }
     }
 
     var issue: String?
@@ -282,6 +314,7 @@ final class Store {
         guard let task = running.removeValue(forKey: id),
               let i = chats.firstIndex(where: { $0.id == id }) else { return }
         approvals[id] = nil
+        turnGrants[id] = nil
         task.cancel()
         chats[i].messages.append(Message(kind: .notice, text: "已停止。已执行的操作可能仍然生效。"))
         chats[i].finishTurn()
@@ -307,7 +340,7 @@ final class Store {
             for await event in Codex.run(directory: directory, thread: thread, prompt: prompt, images: images, options: options, binary: binary) {
                 guard !Task.isCancelled, let index = chats.firstIndex(where: { $0.id == id }) else { return }
                 switch event {
-                case .approval(let request): approvals[id, default: []].append(request)
+                case .approval(let request): enqueue(id, request)
                 case .usage(let report, let model):
                     let previous = chats[index].usage
                     chats[index].usage = SessionUsage.update(previous, report: report, model: model)
@@ -320,7 +353,9 @@ final class Store {
                     }
                     continue
                 case .models: break
-                case .thread(let key): chats[index].thread = key
+                case .thread(let key):
+                    if chats[index].thread != key { clearGrants(id) }
+                    chats[index].thread = key
                 case .failure(let error):
                     chats[index].messages.append(Message(kind: .notice, text: error))
                     chats[index].finishTurn()
@@ -354,6 +389,7 @@ final class Store {
             }
             if !Task.isCancelled {
                 approvals[id] = nil
+                turnGrants[id] = nil
                 running[id] = nil
             }
         }
