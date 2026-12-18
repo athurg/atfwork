@@ -443,6 +443,7 @@ struct Conversation: View {
             .onChange(of: chat.options) { store.save() }
             .onChange(of: chat.draftImages) { store.scheduleSave() }
             .onChange(of: chat.draft) { store.scheduleSave() }
+            if let usage = chat.usage { UsageFooter(usage: usage).padding(.top, -8) }
         }
         .navigationTitle(chat.isTemporary ? "临时会话" : chat.folder)
         .navigationSubtitle([Edition.current == Edition.developmentID ? "DEV" : nil,

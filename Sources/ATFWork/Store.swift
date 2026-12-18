@@ -27,6 +27,7 @@ struct Chat: Identifiable, Codable {
     var updatedAt: Date?
     var isTemporary: Bool { temporary == true }
     var thread: String?
+    var usage: SessionUsage?
     var options: Options?
     var draft = ""
     var draftImages: [Attachment]?
@@ -307,6 +308,11 @@ final class Store {
                 guard !Task.isCancelled, let index = chats.firstIndex(where: { $0.id == id }) else { return }
                 switch event {
                 case .approval(let request): approvals[id, default: []].append(request)
+                case .usage(let report, let model):
+                    let previous = chats[index].usage
+                    chats[index].usage = SessionUsage.update(previous, report: report, model: model)
+                    scheduleSave()
+                    continue
                 case .quota(let update):
                     if let update {
                         quotaRevision += 1

@@ -7,6 +7,7 @@ enum ToolKind: String, Codable, Sendable {
 enum Event: Equatable, Sendable {
     case thread(String), reply(String, String), activity(String, String, String, ToolKind = .tool)
     case quota(Quota?)
+    case usage(TokenReport, String)
     case failure(String), complete
 
     case approval(Approval), models([ModelOption], String?, String?)
@@ -179,6 +180,8 @@ private struct Session {
     let stream: AsyncStream<Event>.Continuation
     var models: [ModelOption] = []
     var latestQuota: Quota?
+    var activeModel: String?
+    var pendingUsage: TokenReport?
     var patches: [String: String] = [:]
 
     func send(_ method: String, _ id: Int?, _ params: JSON) throws {
@@ -213,6 +216,17 @@ private struct Session {
             }
             if let source = p["threadId"] as? String, source != thread { return false }
             switch method {
+            case "thread/tokenUsage/updated":
+                if let usage = p["tokenUsage"] as? JSON,
+                   let data = try? JSONSerialization.data(withJSONObject: usage),
+                   let report = try? JSONDecoder().decode(TokenReport.self, from: data) {
+                    if let activeModel {
+                        stream.yield(.usage(report, activeModel))
+                    } else {
+                        // Resume may replay the cumulative usage before returning the model.
+                        pendingUsage = report
+                    }
+                }
             case "account/rateLimits/updated":
                 if let update = Quota.parse(p) {
                     latestQuota = update.fillingMissing(from: latestQuota)
@@ -283,6 +297,12 @@ private struct Session {
             guard let key = (result["thread"] as? JSON)?["id"] as? String, let prompt else {
                 stream.yield(.failure("未收到 Codex 会话 ID"))
                 return true
+            }
+            let model = result["model"] as? String ?? options.model ?? ""
+            activeModel = model
+            if let pendingUsage {
+                stream.yield(.usage(pendingUsage, model))
+                self.pendingUsage = nil
             }
             thread = key
             stream.yield(.thread(key))

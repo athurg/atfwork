@@ -42,7 +42,7 @@ import AppKit
         assert a["threadId"]==token and a["approvalsReviewer"]=="user" and a["model"]=="test"
     else:
         assert a["approvalsReviewer"]=="auto_review"
-    send(id=3,result=dict(thread=dict(id=token)))
+    send(id=3,result=dict(thread=dict(id=token),model="gpt-6.3-astra"))
     turn=read()
     b=turn["params"]
     assert turn["method"]=="turn/start" and b["threadId"]==token
@@ -56,6 +56,9 @@ import AppKit
         if prompt=="again":
             assert b["input"][1]["type"]=="localImage"
     send(id=4,result={})
+    counts=dict(inputTokens=1000,cachedInputTokens=600,cacheWriteInputTokens=100,outputTokens=100,reasoningOutputTokens=50,totalTokens=1100)
+    for _ in range(2):
+        send(method="thread/tokenUsage/updated",params=dict(threadId=token,tokenUsage=dict(last=counts,total=counts)))
     lookup=read()
     assert lookup["method"]=="account/rateLimits/read" and lookup["params"]["threadId"]==token
     if resume:
@@ -96,6 +99,8 @@ import AppKit
     #expect(store.quota?.secondary?.label("") == "7 天")
     for chat in store.chats {
         #expect(chat.thread == chat.folder)
+        #expect(chat.usage?.total.totalTokens == 1100)
+        #expect(abs((chat.usage?.dollars ?? 0) - 0.00764) < 0.0000001)
         #expect(chat.messages.count == 3)
         #expect(chat.messages[1].tool == .command)
         #expect(chat.messages.allSatisfy { $0.timestamp != nil })
@@ -406,4 +411,40 @@ func macPasteboard() throws {
     #expect(label(10080, 3600) == "01/01 周四 09:00（今天）")
     #expect(label(300, 0) == "08:00（已到期）")
     #expect(label(300, nil) == "暂未提供")
+}
+
+@Test func usagePricingAcrossTurns() throws {
+    func counts(_ inputs: Int) -> TokenCounts {
+        TokenCounts(inputTokens: inputs, cachedInputTokens: 0, outputTokens: 0,
+                    reasoningOutputTokens: 0, totalTokens: inputs, cacheWriteInputTokens: nil)
+    }
+    let first = TokenReport(total: counts(272000), last: counts(272000))
+    let usage = SessionUsage.update(nil, report: first, model: "gpt-6.3-astra")
+    #expect(usage.dollars == 2.176)
+    let second = TokenReport(total: counts(282000), last: counts(10000))
+    let updated = SessionUsage.update(usage, report: second, model: "gpt-6.2-sol")
+    #expect(updated.dollars == 2.196)
+    #expect(!updated.approximateHistory)
+    #expect(SessionUsage.update(nil, report: second, model: "gpt-6.2-sol").approximateHistory)
+    let long = TokenReport(total: counts(300000), last: counts(300000))
+    #expect(SessionUsage.update(nil, report: long, model: "gpt-6.3-astra").dollars == 4.8)
+    #expect(SessionUsage.update(nil, report: long, model: "unknown").dollars == nil)
+    let chat = Chat(directory: "/", usage: updated)
+    #expect(try JSONDecoder().decode(Chat.self, from: JSONEncoder().encode(chat)).usage == updated)
+}
+
+@Test func clockAndCompactUsage() {
+    let utc = TimeZone(secondsFromGMT: 0)!
+    #expect(LocalTime(Date(timeIntervalSince1970: 0), timeZone: utc).clock == "00:00")
+    #expect(LocalTime(Date(timeIntervalSince1970: 86399), timeZone: utc).full == "1970/01/01 23:59:59")
+    #expect(UsageFormat.tokens(999) == "999")
+    #expect(UsageFormat.tokens(1000) == "1K")
+    #expect(UsageFormat.tokens(12345) == "12.35K")
+    #expect(UsageFormat.tokens(999999) == "1M")
+    #expect(UsageFormat.tokens(1250000) == "1.25M")
+    #expect(UsageFormat.tokens(2000000000) == "2B")
+    #expect(UsageFormat.dollars(0.000023) == "≈ $0.000023")
+    #expect(UsageFormat.dollars(0.36) == "≈ $0.36")
+    #expect(UsageFormat.dollars(1200) == "≈ $1.2K")
+    #expect(UsageFormat.dollars(nil) == "暂无定价")
 }
