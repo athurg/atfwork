@@ -309,10 +309,9 @@ import AppKit
 @Test func independentEditionLocks() throws {
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: root) }
-    let release = root.appending(path: Edition.directoryName(for: "local.atfwork.mac"))
-    let dev = root.appending(path: Edition.directoryName(for: "local.atfwork.mac.dev"))
-    #expect(release.lastPathComponent == "ATFWork")
-    #expect(dev.lastPathComponent == "ATFWork Dev")
+    #expect(Edition.directory == URL.applicationSupportDirectory.appending(path: Edition.current))
+    let release = root.appending(path: "local.atfwork.mac")
+    let dev = root.appending(path: Edition.developmentID)
     do {
         let first = try #require(try InstanceLock(directory: release))
         let second = try #require(try InstanceLock(directory: dev))

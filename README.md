@@ -58,7 +58,7 @@ Return 发送，Shift Return 换行。连续的工具调用会合并为一组，
 open "dist/RestartATFWorkDev.app"
 ```
 
-正式版和开发版可以同时运行，每个版本只允许一个实例。开发版将会话保存在 `~/Library/Application Support/ATFWork Dev/chats.json`，正式版保存在 `~/Library/Application Support/ATFWork/chats.json`。两个版本选择相同目录时会操作同一批文件，请避免同时修改同一文件。
+正式版和开发版可以同时运行，每个版本只允许一个实例。开发版将会话保存在 `~/Library/Application Support/local.atfwork.mac.dev/chats.json`，正式版保存在 `~/Library/Application Support/local.atfwork.mac/chats.json`。两个版本选择相同目录时会操作同一批文件，请避免同时修改同一文件。
 
 两个版本分别将 Codex 子进程的 `CODEX_HOME` 和 `CODEX_SQLITE_HOME` 设为各自会话数据目录下的 `Codex` 文件夹。会话、数据库和用户配置各自独立，不会自动继承原有的 `config.toml` 和用户技能。原 Codex 目录（默认 `~/.codex`）存在 `auth.json` 时，通过符号链接沿用文件登录。应用不会从其他目录导入旧会话。
 
@@ -67,7 +67,7 @@ open "dist/RestartATFWorkDev.app"
 ## 实现与边界
 
 - Sources/ATFWork/App.swift 负责窗口、目录切换入口、富文本和代码块展示。
-- Store.swift 管理会话、草稿、并发任务和历史。历史与命令输出以明文保存在 `~/Library/Application Support/ATFWork/chats.json`，请注意其中可能有敏感内容。每条命令最多展示和保存前 32000 个字符。
+- Store.swift 管理会话、草稿、并发任务和历史。历史与命令输出以明文保存在 `~/Library/Application Support/local.atfwork.mac/chats.json`，请注意其中可能有敏感内容。每条命令最多展示和保存前 32000 个字符。
 - Codex.swift 通过 codex app-server 的标准输入输出进行 JSON-RPC 通信。使用 thread/start 或 thread/resume 后调用 turn/start，保持 workspace-write 沙箱与 on-request 审批策略。两种模式分别设置 approvalsReviewer 为 user 或 auto_review。
 - Tests/ATFWorkTests 使用临时脚本模拟服务，覆盖并发、续聊、审批和模型设置，无需模型额度。
 
