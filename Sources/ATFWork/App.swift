@@ -11,8 +11,9 @@ struct ATFWorkApp: App {
     var body: some Scene {
         Window(Edition.name, id: "main") {
             Workspace(store: store)
+                .onAppear { UpdateInstaller.confirmStartup() }
                 .task(id: [automaticUpdates, includePreview]) {
-                    if automaticUpdates { await updates.monitor(includePreview: includePreview) }
+                    if automaticUpdates { await updates.monitor(store: store, includePreview: includePreview) }
                 }
                 .task(id: store.modelDirectory) { await store.loadModels() }
                 .task { await store.refreshQuota() }
@@ -26,7 +27,7 @@ struct ATFWorkApp: App {
         .commands {
             CommandGroup(after: .appInfo) {
                 Button(updates.checking ? "正在检查更新…" : "检查更新…") {
-                    Task { await updates.check(includePreview: includePreview, manual: true) }
+                    Task { await updates.check(store: store, includePreview: includePreview, manual: true) }
                 }
                 .disabled(updates.checking)
                 Menu("更新设置") {

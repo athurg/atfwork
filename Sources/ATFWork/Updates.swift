@@ -5,7 +5,14 @@ struct AppRelease: Equatable {
     let commit: String
     var preview: Bool { tag == "main-latest" }
     var label: String { preview ? "开发版 · \(commit.prefix(7))" : "正式版 \(tag)" }
-    var url: URL { URL(string: "https://github.com/athurg/atfwork/releases/tag/\(tag)")! }
+    var digest: String? = nil
+
+    var installable: Bool {
+        guard let digest, digest.hasPrefix("sha256:"), digest.count == 71,
+              digest.dropFirst(7).allSatisfy(\.isHexDigit),
+              commit.count == 40, commit.allSatisfy(\.isHexDigit) else { return false }
+        return preview || Self.version(tag) != nil
+    }
 
     static func version(_ tag: String) -> [Int]? {
         let text = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
@@ -57,7 +64,10 @@ enum UpdateError: LocalizedError {
 
 enum GitHubUpdates {
     struct Release: Decodable {
-        struct Asset: Decodable { let name, state: String }
+        struct Asset: Decodable {
+            let name, state: String
+            var digest: String? = nil
+        }
         let tagName: String
         let draft, prerelease: Bool
         let body: String?
@@ -65,11 +75,12 @@ enum GitHubUpdates {
 
         var candidate: AppRelease? {
             guard !draft, !prerelease || tagName == "main-latest",
-                  assets.contains(where: { $0.name == "ATFWork.zip" && $0.state == "uploaded" })
+                  let asset = assets.first(where: { $0.name == "ATFWork.zip" && $0.state == "uploaded" })
             else { return nil }
             let line = body?.split(whereSeparator: \.isNewline).first { $0.hasPrefix("Commit: ") }
             let commit = line.map { String($0.dropFirst("Commit: ".count)).trimmingCharacters(in: .whitespaces) }
-            return AppRelease(tag: tagName, commit: commit ?? "")
+            let release = AppRelease(tag: tagName, commit: commit ?? "", digest: asset.digest)
+            return release.installable ? release : nil
         }
     }
 
@@ -133,18 +144,18 @@ final class UpdateChecker {
         commit: Bundle.main.object(forInfoDictionaryKey: "ATFWorkRevision") as? String ?? ""
     )
 
-    func monitor(includePreview: Bool) async {
+    func monitor(store: Store, includePreview: Bool) async {
         while !Task.isCancelled {
             if checking {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 continue
             }
-            await check(includePreview: includePreview, manual: false)
+            await check(store: store, includePreview: includePreview, manual: false)
             do { try await Task.sleep(for: .seconds(6 * 3600)) } catch { return }
         }
     }
 
-    func check(includePreview: Bool, manual: Bool) async {
+    func check(store: Store, includePreview: Bool, manual: Bool) async {
         guard !checking else { return }
         checking = true
         defer { checking = false }
@@ -161,10 +172,28 @@ final class UpdateChecker {
             guard manual || release != lastNotice else { return }
             lastNotice = release
             alert.messageText = "发现新版本：\(release.label)"
-            alert.informativeText = "当前版本 \(installed.tag) · \(installed.commit.prefix(7))。可前往 GitHub 下载 ATFWork.zip。"
-            alert.addButton(withTitle: "查看发布页")
+            alert.informativeText = "当前版本 \(installed.tag) · \(installed.commit.prefix(7))。更新将自动下载、安装并重启应用，重启会停止正在运行的任务。"
+            alert.addButton(withTitle: "立即更新")
             alert.addButton(withTitle: "稍后")
-            if alert.runModal() == .alertFirstButtonReturn { NSWorkspace.shared.open(release.url) }
+            alert.addButton(withTitle: "查看发布页")
+            switch alert.runModal() {
+            case .alertFirstButtonReturn:
+                guard store.pending.text.isEmpty, store.pending.images?.isEmpty != false,
+                      !store.creatingWorktree else {
+                    let warning = NSAlert()
+                    warning.messageText = "更新已推迟"
+                    warning.informativeText = store.creatingWorktree
+                        ? "请等工作树创建完成后再检查更新。"
+                        : "重启会清除新建会话中未发送的文字和图片。请先处理草稿，再检查更新。"
+                    warning.runModal()
+                    lastNotice = nil
+                    return
+                }
+                await install(release, store: store)
+            case .alertThirdButtonReturn:
+                NSWorkspace.shared.open(URL(string: "https://github.com/athurg/atfwork/releases/tag/\(release.tag)")!)
+            default: break
+            }
             return
         case .success(nil):
             alert.messageText = "当前检查范围内没有新版本"
@@ -174,5 +203,43 @@ final class UpdateChecker {
             alert.informativeText = error.localizedDescription
         }
         if manual { alert.runModal() }
+    }
+
+    private func install(_ release: AppRelease, store: Store) async {
+        // Keep editing blocked from the draft check through termination.
+        guard let window = NSApp.mainWindow ?? NSApp.windows.first(where: { $0.canBecomeMain && $0.isVisible }) else {
+            lastNotice = nil
+            let warning = NSAlert()
+            warning.messageText = "请打开主窗口后再检查更新"
+            warning.runModal()
+            return
+        }
+        let progress = NSAlert()
+        progress.messageText = "正在下载并验证更新…"
+        progress.informativeText = release.label
+        let spinner = NSProgressIndicator(frame: NSRect(x: 0, y: 0, width: 240, height: 16))
+        spinner.startAnimation(nil)
+        progress.accessoryView = spinner
+        progress.addButton(withTitle: "取消")
+        let target = Bundle.main.bundleURL
+        let task = Task { try await UpdateInstaller.install(release, at: target, store: store) }
+        progress.beginSheetModal(for: window) { response in
+            if response == .alertFirstButtonReturn { task.cancel() }
+        }
+        let result = await withTaskCancellationHandler {
+            await task.result
+        } onCancel: { task.cancel() }
+        progress.window.sheetParent?.endSheet(progress.window)
+        switch result {
+        case .success:
+            NSApp.terminate(nil)
+        case .failure(let error):
+            lastNotice = nil
+            guard !task.isCancelled else { return }
+            let alert = NSAlert()
+            alert.messageText = "更新失败"
+            alert.informativeText = error.localizedDescription
+            alert.runModal()
+        }
     }
 }

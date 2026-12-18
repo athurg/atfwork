@@ -9,7 +9,7 @@ esac
 ./swift-local build -c release -debug-info-format none
 bin=$(./swift-local build -c release -debug-info-format none --show-bin-path)
 revision=$(git rev-parse HEAD 2>/dev/null || true)
-version=2.0.0
+version=2.1.0
 if [[ "${GITHUB_REF_TYPE:-}" == tag && "${GITHUB_REF_NAME:-}" =~ '^v?[0-9]+[.][0-9]+[.][0-9]+$' ]]; then
     version=${GITHUB_REF_NAME#v}
 fi
@@ -20,6 +20,14 @@ package_app() {
     cp "Resources/$icon.icns" "$app/Contents/Resources/ATFWork.icns"
     cp "$bin/$executable" "$app/Contents/MacOS/$executable.new"
     mv -f "$app/Contents/MacOS/$executable.new" "$app/Contents/MacOS/$executable"
+    if [[ "$executable" == ATFWork ]]; then
+        local helper="$app/Contents/Helpers/UpdateHelper"
+        mkdir -p "$app/Contents/Helpers"
+        cp "$bin/UpdateHelper" "$helper.new"
+        codesign --force --sign - "$helper.new"
+        mv -f "$helper.new" "$helper"
+        codesign --verify --strict "$helper"
+    fi
     cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -39,7 +47,7 @@ package_app() {
 </dict></plist>
 PLIST
     codesign --force --sign - "$app"
-    codesign --verify --strict "$app"
+    codesign --verify --deep --strict "$app"
     echo "$app"
 }
 

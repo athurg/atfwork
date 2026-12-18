@@ -401,6 +401,13 @@ final class Store {
         }
     }
 
+    func prepareForUpdate() -> Bool {
+        guard !creatingWorktree, pending.text.isEmpty, pending.images?.isEmpty != false else { return false }
+        guard persist(chats) else { return false }
+        for id in Array(running.keys) { stop(id) }
+        return persist(chats)
+    }
+
     func save() { _ = persist(chats) }
 
     private func persist(_ snapshot: [Chat]) -> Bool {

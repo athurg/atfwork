@@ -5,8 +5,10 @@ let package = Package(
     name: "ATFWork",
     platforms: [.macOS(.v14)],
     targets: [
-        .executableTarget(name: "ATFWork"),
+        .target(name: "UpdateCore"),
+        .executableTarget(name: "UpdateHelper", dependencies: ["UpdateCore"]),
+        .executableTarget(name: "ATFWork", dependencies: ["UpdateCore"]),
         .executableTarget(name: "RestartDev"),
-        .testTarget(name: "ATFWorkTests", dependencies: ["ATFWork"])
+        .testTarget(name: "ATFWorkTests", dependencies: ["ATFWork", "UpdateCore"])
     ]
 )
