@@ -293,3 +293,25 @@ func macPasteboard() throws {
     #expect(board.writeObjects([image.url as NSURL]))
     #expect(Attachment.sources(board).count == 1)
 }
+
+@MainActor @Test func markdownLinksUseConversationDirectory() throws {
+    let source = "[打开 Dev](./dist/ATFWork%20Dev.app) [文件](/tmp/a%20b) [网页](https://example.org/)"
+    for directory in ["/tmp/项目 A", "/tmp/项目 B"] {
+        let view = MarkdownView(source, directory: directory)
+        let links = view.blocks.flatMap { $0.content.runs.compactMap { $0.link } }
+        let app = try #require(links.first)
+        #expect(app.baseURL == nil)
+        #expect(app.isFileURL)
+        #expect(app.path == directory + "/dist/ATFWork Dev.app")
+        #expect(links.map(\.absoluteString).suffix(2) == ["file:///tmp/a%20b", "https://example.org/"])
+    }
+}
+
+@MainActor @Test func standaloneAppLink() throws {
+    let source = "[打开 ATFWork Dev](file:///Users/fengjianbo/Projects/ATFWork/dist/ATFWork%20Dev.app)"
+    let view = MarkdownView(source, directory: "/tmp")
+    let app = try #require(view.blocks.first?.standaloneFile)
+    #expect(app.lastPathComponent == "ATFWork Dev.app")
+    #expect(MarkdownView("正文 " + source).blocks.first?.standaloneFile == nil)
+    #expect(MarkdownView("[网页](https://example.org)").blocks.first?.standaloneFile == nil)
+}

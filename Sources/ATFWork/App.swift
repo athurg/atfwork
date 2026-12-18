@@ -177,7 +177,7 @@ struct NewConversation: View {
                 .help(store.pending.directory ?? "临时文件可能被系统清理，请及时另存重要内容。")
                 .padding(.horizontal, 24).padding(.vertical, 10)
             SessionControls(settings: $store.pending.options, store: store)
-            MessageInput(store: store, text: $store.pending.text, images: $store.pending.images, busy: false, action: store.sendFirstMessage)
+            MessageInput(store: store, directory: store.pending.directory, text: $store.pending.text, images: $store.pending.images, busy: false, action: store.sendFirstMessage)
                 .id(store.pending.directory)
         }
         .frame(maxWidth: 720).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -188,6 +188,7 @@ struct NewConversation: View {
 
 struct MessageInput: View {
     let store: Store
+    let directory: String?
     @Binding var text: String
     @Binding var images: [Attachment]?
     let busy: Bool
@@ -205,7 +206,7 @@ struct MessageInput: View {
                 HStack(alignment: .bottom, spacing: 12) {
                     if preview {
                         ScrollView {
-                            MarkdownView(text).frame(maxWidth: .infinity, alignment: .leading)
+                            MarkdownView(text, directory: directory).frame(maxWidth: .infinity, alignment: .leading)
                         }.frame(height: 160).textSelection(.enabled)
                     } else {
                         Composer(text: $text, images: $images, error: $error) {
@@ -270,7 +271,7 @@ struct Conversation: View {
                 ScrollViewReader { reader in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 20) {
-                            ForEach(chat.messages) { message in MessageRow(message: message) }
+                            ForEach(chat.messages) { message in MessageRow(message: message, directory: chat.directory) }
                             if busy {
                                 HStack {
                                     ProgressView().controlSize(.small)
@@ -304,7 +305,7 @@ struct Conversation: View {
             }
             SessionControls(settings: $chat.options, store: store)
                 .disabled(busy).onChange(of: chat.options) { store.save() }
-            MessageInput(store: store, text: $chat.draft, images: $chat.draftImages, busy: busy) {
+            MessageInput(store: store, directory: chat.directory, text: $chat.draft, images: $chat.draftImages, busy: busy) {
                 if busy { store.stop(chat.id) } else { store.send(chat.id) }
             }
             .onChange(of: chat.draftImages) { store.scheduleSave() }
@@ -323,13 +324,14 @@ struct Conversation: View {
 
 struct MessageRow: View {
     let message: Message
+    let directory: String
     var body: some View {
         Group {
             switch message.kind {
             case .user:
                 VStack(alignment: .leading, spacing: 7) {
                     Thumbnails(images: message.images ?? [])
-                    if !message.text.isEmpty { MarkdownView(message.text) }
+                    if !message.text.isEmpty { MarkdownView(message.text, directory: directory) }
                 }.padding(.horizontal, 15).padding(.vertical, 11)
                     .background(Color.accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 16))
                     .padding(.leading, 44).frame(maxWidth: .infinity, alignment: .trailing)
@@ -339,7 +341,7 @@ struct MessageRow: View {
                         Label("Codex", systemImage: "chevron.right.2").font(.headline)
                         CopyButton(text: message.text)
                     }
-                    MarkdownView(message.text)
+                    MarkdownView(message.text, directory: directory)
                 }
             case .activity:
                 DisclosureGroup {

@@ -12,14 +12,48 @@ struct MarkdownView: View {
         var tableID: Int?
         var rowID: Int?
         var header = false
+
+        var standaloneFile: URL? {
+            guard let url = content.link, url.isFileURL else { return nil }
+            return url
+        }
     }
 
     let blocks: [Block]
+    @State private var openError: String?
 
-    init(_ source: String) {
-        guard let parsed = try? AttributedString(markdown: source) else {
+    private func openFile(_ url: URL) {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            openError = "文件不存在或无法访问。\n" + url.path
+            return
+        }
+        if url.pathExtension.lowercased() == "app" {
+            Task {
+                do {
+                    let config = NSWorkspace.OpenConfiguration()
+                    config.activates = true
+                    let app = try await NSWorkspace.shared.openApplication(at: url, configuration: config)
+                    app.unhide()
+                    app.activate(options: [.activateAllWindows])
+                } catch {
+                    openError = error.localizedDescription + "\n" + url.path
+                }
+            }
+        } else if !NSWorkspace.shared.open(url) {
+            openError = "系统无法打开该文件。\n" + url.path
+        }
+    }
+
+    init(_ source: String, directory: String? = nil) {
+        let base = directory.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        guard var parsed = try? AttributedString(markdown: source, baseURL: base) else {
             blocks = [Block(content: AttributedString(source))]
             return
+        }
+        // AppKit needs standalone URLs when SwiftUI hands off a clicked link.
+        for (link, range) in parsed.runs[\.link] {
+            guard let link, link.baseURL != nil else { continue }
+            parsed[range].link = link.absoluteURL
         }
         var result: [Block] = []
         for (intent, range) in parsed.runs[\.presentationIntent] {
@@ -71,6 +105,17 @@ struct MarkdownView: View {
                                 }
                                 ScrollView(.horizontal) { Text(verbatim: code).font(.system(.body, design: .monospaced)) }
                             }.padding(12).background(.quinary, in: RoundedRectangle(cornerRadius: 10))
+                        } else if let file = block.standaloneFile {
+                            Button { openFile(file) } label: {
+                                Label {
+                                    Text(verbatim: String(block.content.characters))
+                                } icon: {
+                                    Image(systemName: "arrow.up.forward.app")
+                                }
+                            }
+                            .buttonStyle(.link)
+                            .textSelection(.disabled)
+                            .help(file.path)
                         } else if let level = block.heading {
                             Text(block.content).font(.system(size: max(16, 26 - CGFloat(level) * 2), weight: .bold))
                         } else {
@@ -84,6 +129,14 @@ struct MarkdownView: View {
                 }
             }
         }
+        .environment(\.openURL, OpenURLAction { url in
+            guard url.isFileURL else { return .systemAction }
+            openFile(url)
+            return .handled
+        })
+        .alert("打开失败", isPresented: Binding(get: { openError != nil }, set: { if !$0 { openError = nil } })) {
+            Button("好") { openError = nil }
+        } message: { Text(openError ?? "") }
     }
 
     private func tableView(_ cells: [Block]) -> some View {
