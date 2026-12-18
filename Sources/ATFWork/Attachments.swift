@@ -85,12 +85,12 @@ struct Thumbnails: View {
                                     Image(nsImage: picture).resizable().scaledToFill()
                                         .frame(width: 72, height: 72).clipShape(RoundedRectangle(cornerRadius: 10))
                                 } else { Image(systemName: "photo.badge.exclamationmark").frame(width: 72, height: 72) }
-                            }.buttonStyle(.plain).help("打开图片")
+                            }.buttonStyle(.plain).hoverBackground().help("打开图片")
                             if let remove {
                                 Button { remove(image) } label: {
                                     Image(systemName: "xmark.circle.fill").symbolRenderingMode(.palette)
                                         .foregroundStyle(.white, .black.opacity(0.75)).font(.title3)
-                                }.buttonStyle(.plain).padding(3).help("移除图片")
+                                }.buttonStyle(.plain).hoverBackground().padding(3).help("移除图片")
                             }
                         }
                     }

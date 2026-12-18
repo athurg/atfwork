@@ -137,7 +137,7 @@ struct Sidebar: View {
                     } label: {
                         Label("刷新额度", systemImage: "arrow.clockwise").labelStyle(.iconOnly)
                     }
-                    .help("刷新额度")
+                    .help("刷新额度").hoverBackground()
                     .disabled(store.refreshingQuota)
                 }
                 .foregroundStyle(.secondary)
@@ -155,6 +155,7 @@ struct Sidebar: View {
             .padding(.bottom, 12)
             .background(.bar)
             .contentShape(Rectangle())
+            .hoverBackground(0)
             .onHover { showingResetTimes = $0 }
         }
         .buttonStyle(.borderless)
@@ -264,7 +265,7 @@ struct NewConversation: View {
                       systemImage: "folder")
                     .lineLimit(1).truncationMode(.middle)
             }
-            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 260)
+            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 260).hoverBackground()
             .padding(.top, 20)
             Text(store.pending.directory ?? "未选择目录，发送后将创建临时会话。")
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -331,12 +332,12 @@ struct MessageInput: View {
             HStack(spacing: 8) {
                 Button(action: addImages) {
                     Image(systemName: "plus").font(.system(size: 17, weight: .medium)).frame(width: 26, height: 28)
-                }.help("添加图片")
+                }.help("添加图片").hoverBackground()
                 SessionControls(settings: $settings, store: store).disabled(busy)
                 Button { preview.toggle() } label: {
                     Image(systemName: preview ? "pencil" : "eye").frame(width: 26, height: 28)
                 }.help(preview ? "编辑 Markdown" : "预览 Markdown")
-                    .disabled(text.isEmpty && !preview)
+                    .hoverBackground(0).disabled(text.isEmpty && !preview)
                 Button {
                     preview = false
                     action()
@@ -347,7 +348,7 @@ struct MessageInput: View {
                         .background(Color.blue, in: Circle())
                 }
                 .disabled(!busy && images?.isEmpty != false && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .help(busy ? "停止" : "Return 发送，Shift Return 换行")
+                .hoverBackground(2).help(busy ? "停止" : "Return 发送，Shift Return 换行")
             }
             .buttonStyle(.plain)
         }
@@ -514,7 +515,7 @@ struct CopyButton: View {
                 copied = false
             }
         } label: { Image(systemName: copied ? "checkmark" : "doc.on.doc") }
-        .buttonStyle(.borderless).help("复制")
+        .buttonStyle(.borderless).help("复制").hoverBackground()
     }
 }
 
@@ -542,7 +543,7 @@ struct SessionControls: View {
                 Button("帮我批准") { update { $0.automatic = true } }
             } label: {
                 Text(options.automatic ? "帮我批准" : "请求批准").foregroundStyle(.secondary)
-            }.fixedSize().help(options.automatic ? "Codex 根据风险自动批准或拒绝，部分请求仍需确认" : "需要审批时由你决定")
+            }.fixedSize().hoverBackground().help(options.automatic ? "Codex 根据风险自动批准或拒绝，部分请求仍需确认" : "需要审批时由你决定")
             Spacer(minLength: 0)
             Menu {
                 Button("跟随 Codex 配置") { update { $0.model = nil; $0.effort = nil } }

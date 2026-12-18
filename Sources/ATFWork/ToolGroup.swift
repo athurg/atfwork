@@ -69,7 +69,7 @@ struct ToolGroup: View {
                     .foregroundStyle(.secondary)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.plain).hoverBackground()
                 if isOpen {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(block.items) { ToolRow(message: $0) }
@@ -114,7 +114,7 @@ private struct ToolRow: View {
                 .frame(minHeight: 23)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.plain).hoverBackground()
             .onHover { hovered = $0 }
             .help(open ? "收起详情" : "查看详情")
             if open {
