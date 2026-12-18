@@ -5,6 +5,7 @@ struct Composer: NSViewRepresentable {
     @Binding var images: [Attachment]?
     @Binding var error: String?
     @Binding var suggestion: String?
+    var insertImmediately: (() -> Void)? = nil
     let submit: () -> Void
 
     final class Editor: NSTextView {
@@ -31,7 +32,19 @@ struct Composer: NSViewRepresentable {
             parent?.suggestion = nil
         }
 
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            guard window?.firstResponder === self,
+                  event.keyCode == 36 || event.keyCode == 76, // Return or keypad Enter
+                  event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command,
+                  let insert = parent?.insertImmediately else {
+                return super.performKeyEquivalent(with: event)
+            }
+            if !hasMarkedText() && !event.isARepeat { insert() }
+            return true
+        }
+
         override func insertNewline(_ sender: Any?) {
+            guard !hasMarkedText() else { return super.insertNewline(sender) }
             if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
                 super.insertNewline(sender)
             } else { parent?.submit() }

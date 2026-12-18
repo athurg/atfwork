@@ -59,6 +59,7 @@ struct Chat: Identifiable, Codable {
     var suggestion: String?
     var draft = ""
     var draftImages: [Attachment]?
+    var queued: [Message]?
     var messages: [Message] = [] {
         didSet { updatedAt = Date() }
     }
@@ -219,6 +220,9 @@ final class Store {
         save()
     }
     var progress: [UUID: TurnProgress] = [:]
+    private var targets: [UUID: (TurnWriter, String, String)] = [:]
+    private(set) var inserting: [UUID: UUID] = [:]
+    private var paused = Set<UUID>()
     var running: [UUID: Task<Void, Never>] = [:]
     var approvals: [UUID: [Approval]] = [:]
     var quota: Quota?
@@ -396,7 +400,7 @@ final class Store {
         approvals[id] = nil
         if missingTemporary == id { missingTemporary = nil }
         reconcileSelection()
-        for image in (removed.draftImages ?? []) + removed.messages.flatMap({ $0.images ?? [] }) {
+        for image in (removed.draftImages ?? []) + (removed.messages + (removed.queued ?? [])).flatMap({ $0.images ?? [] }) {
             discardIfUnused(image)
         }
     }
@@ -427,6 +431,7 @@ final class Store {
     func discardIfUnused(_ image: Attachment) {
         guard !chats.contains(where: { chat in
             chat.draftImages?.contains(image) == true ||
+            chat.queued?.contains { $0.images?.contains(image) == true } == true ||
             chat.messages.contains { $0.images?.contains(image) == true }
         }), pending.images?.contains(image) != true else { return }
         try? FileManager.default.removeItem(at: image.url)
@@ -507,6 +512,8 @@ final class Store {
         approvals[id] = nil
         turnGrants[id] = nil
         progress[id] = nil
+        targets[id] = nil
+        inserting[id] = nil
         task.cancel()
         chats[i].messages.append(Message(kind: .notice, text: "已停止。已执行的操作可能仍然生效。"))
         chats[i].finishTurn()
@@ -514,29 +521,89 @@ final class Store {
         save()
     }
 
-    func send(_ id: UUID, afterSavingDefaults: Task<Void, Never>? = nil) {
-        guard running[id] == nil, let i = chats.firstIndex(where: { $0.id == id }) else { return }
+    func canInsert(_ id: UUID) -> Bool {
+        targets[id] != nil && inserting[id] == nil
+    }
+
+    func removeQueued(_ id: UUID, _ message: Message) {
+        guard inserting[id] != message.id, let i = chats.firstIndex(where: { $0.id == id }) else { return }
+        chats[i].queued?.removeAll { $0.id == message.id }
+        for image in message.images ?? [] { discardIfUnused(image) }
+        save()
+    }
+
+    func resumeQueue(_ id: UUID) {
+        send(id, fromQueue: true)
+    }
+
+    func send(_ id: UUID, afterSavingDefaults: Task<Void, Never>? = nil,
+              insert: Bool = false, fromQueue: Bool = false) {
+        guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
         let options = chats[i].options ?? Options()
-        let prompt = chats[i].draft
-        let images = chats[i].draftImages ?? []
+        let prompt: String
+        let images: [Attachment]
+        if fromQueue {
+            guard running[id] == nil, let first = chats[i].queued?.first else { return }
+            prompt = first.text
+            images = first.images ?? []
+        } else {
+            prompt = chats[i].draft
+            images = chats[i].draftImages ?? []
+        }
         guard !images.isEmpty || !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let message = Message(kind: .user, text: prompt, images: images)
+        if insert {
+            guard canInsert(id), let (writer, thread, turn) = targets[id] else { return }
+            do { try writer.insert(thread: thread, turn: turn, message: message) }
+            catch { issue = "插入失败：" + error.localizedDescription; return }
+            inserting[id] = message.id
+        }
+        if running[id] != nil {
+            var queue = chats[i].queued ?? []
+            if insert { queue.insert(message, at: 0) } else { queue.append(message) }
+            chats[i].queued = queue
+            chats[i].draft = ""
+            chats[i].draftImages = nil
+            save()
+            return
+        }
         checkDirectory(id)
         guard missingTemporary != id else { return }
         let directory = chats[i].directory, thread = chats[i].thread
         chats[i].suggestion = nil
-        chats[i].draft = ""
-        chats[i].draftImages = nil
-        chats[i].messages.append(Message(kind: .user, text: prompt, images: images))
+        paused.remove(id)
+        if fromQueue {
+            chats[i].queued?.removeFirst()
+        } else {
+            if chats[i].queued?.isEmpty == false { paused.insert(id) }
+            chats[i].draft = ""
+            chats[i].draftImages = nil
+        }
+        chats[i].messages.append(message)
         save()
         progress[id] = TurnProgress(baseline: chats[i].usage?.total)
         running[id] = Task {
             await afterSavingDefaults?.value
             guard !Task.isCancelled else { return }
+            var completed = false
             var items: [String: Int] = [:]
             for await event in Codex.run(home: codexHome, directory: directory, thread: thread, prompt: prompt,
                                          images: images, options: options, binary: binary) {
                 guard !Task.isCancelled, let index = chats.firstIndex(where: { $0.id == id }) else { return }
                 switch event {
+                case let .ready(writer, thread, turn):
+                    targets[id] = (writer, thread, turn)
+                    continue
+                case .inserted(let error):
+                    guard let pending = inserting.removeValue(forKey: id),
+                          let first = chats[index].queued?.first, first.id == pending else { continue }
+                    if let error {
+                        paused.insert(id)
+                        chats[index].messages.append(Message(kind: .notice, text: "插入失败，消息已保留，队列已暂停。" + error))
+                    } else {
+                        chats[index].queued?.removeFirst()
+                        chats[index].messages.append(first)
+                    }
                 case .approval(let request): enqueue(id, request)
                 case let .phase(key, label, tool):
                     progress[id]?.change(key, label: label, tool: tool)
@@ -574,6 +641,7 @@ final class Store {
                         chats[index].draftImages = images
                     }
                 case .complete:
+                    completed = true
                     if let last = chats[index].messages.indices.last, items.values.contains(last) {
                         let suggestion = chats[index].messages[last].extractSuggestion()
                         chats[index].suggestion = suggestion
@@ -606,7 +674,14 @@ final class Store {
                 approvals[id] = nil
                 turnGrants[id] = nil
                 progress[id] = nil
+                targets[id] = nil
                 running[id] = nil
+                if inserting.removeValue(forKey: id) != nil, let index = chats.firstIndex(where: { $0.id == id }) {
+                    chats[index].messages.append(Message(kind: .notice, text: "未收到插入确认，队列已暂停。请核对后再发送。"))
+                    save()
+                } else if completed && !paused.contains(id) {
+                    resumeQueue(id)
+                }
                 reconcileSelection()
             }
         }

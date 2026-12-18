@@ -11,6 +11,7 @@ enum Event: Equatable, Sendable {
     case phase(String, String?, tool: Bool)
     case delta(String, String)
     case failure(String), complete
+    case ready(TurnWriter, String, String), inserted(String?)
 
     case approval(Approval), models([ModelOption], String?, String?, String?)
 
@@ -86,6 +87,30 @@ struct Options: Codable, Equatable, Sendable {
     var automatic = true
 }
 
+// Serialize requests and approval replies on the same app-server pipe.
+final class TurnWriter: Sendable, Equatable {
+    static func == (lhs: TurnWriter, rhs: TurnWriter) -> Bool { lhs === rhs }
+    private let pipe: FileHandle
+    private let queue = DispatchQueue(label: "ATFWork.turn.input")
+    init(_ pipe: FileHandle) { self.pipe = pipe }
+    func write(contentsOf data: Data) throws {
+        try queue.sync { try pipe.write(contentsOf: data) }
+    }
+    func close() { queue.sync { try? pipe.close() } }
+
+    static func inputs(_ text: String, _ images: [Attachment]) -> [JSON] {
+        var inputs: [JSON] = images.map { ["type": "localImage", "path": $0.url.path] }
+        if !text.isEmpty { inputs.insert(["type": "text", "text": text], at: 0) }
+        return inputs
+    }
+
+    func insert(thread: String, turn: String, message: Message) throws {
+        let params: JSON = ["threadId": thread, "expectedTurnId": turn,
+                            "input": Self.inputs(message.text, message.images ?? [])]
+        try write(contentsOf: Session.line(["method": "turn/steer", "id": 100, "params": params]))
+    }
+}
+
 struct Codex {
     static var path: String {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -141,13 +166,14 @@ struct Codex {
                 _ = errors.fileHandleForReading.readDataToEndOfFile()
             }
             DispatchQueue.global().async {
+                let writer = TurnWriter(input.fileHandleForWriting)
                 defer {
-                    try? input.fileHandleForWriting.close()
+                    writer.close()
                     stream.finish()
                 }
                 var rpc = Session(directory: directory, thread: thread, prompt: prompt, images: images,
                                   options: options, quotaOnly: quotaOnly, configEdits: configEdits,
-                                  writer: input.fileHandleForWriting, stream: stream)
+                                  writer: writer, stream: stream)
                 do {
                     try rpc.start()
                     var buffer = Data()
@@ -181,12 +207,18 @@ private struct Session {
     let options: Options
     let quotaOnly: Bool
     let configEdits: [String: String?]
-    let writer: FileHandle
+    let writer: TurnWriter
     let stream: AsyncStream<Event>.Continuation
     var models: [ModelOption] = []
     var latestQuota: Quota?
     var activeModel: String?
-    var turnID: String?
+    var turnID: String? {
+        didSet {
+            if oldValue == nil, let turnID, let thread {
+                stream.yield(.ready(writer, thread, turnID))
+            }
+        }
+    }
     var pendingUsage: TokenReport?
     var patches: [String: [JSON]] = [:]
 
@@ -290,6 +322,14 @@ private struct Session {
             }
             return false
         }
+        if obj["id"] as? Int == 100 {
+            if let error = obj["error"] as? JSON {
+                stream.yield(.inserted(error["message"] as? String ?? "请求被拒绝"))
+            } else {
+                stream.yield(.inserted(nil))
+            }
+            return false
+        }
         if obj["id"] as? Int == 6 {
             let config = (obj["result"] as? JSON)?["config"] as? JSON
             stream.yield(.models(models, config?["model"] as? String, config?["model_reasoning_effort"] as? String,
@@ -359,9 +399,7 @@ private struct Session {
             thread = key
             stream.yield(.thread(key))
             var params = settings
-            var inputs: [JSON] = images.map { ["type": "localImage", "path": $0.url.path] }
-            if !prompt.isEmpty { inputs.insert(["type": "text", "text": prompt], at: 0) }
-            params["input"] = inputs
+            params["input"] = TurnWriter.inputs(prompt, images)
             params["effort"] = options.effort
             try send("turn/start", 4, params)
             try send("account/rateLimits/read", 5, ["threadId": key, "excludeResetCreditDetails": true])

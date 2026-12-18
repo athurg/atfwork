@@ -756,9 +756,16 @@ struct MessageInput: View {
     var editingDefaults = false
     var suggestion: Binding<String?> = .constant(nil)
     let busy: Bool
+    var chatID: UUID? = nil
     let action: () -> Void
     @State private var preview = false
     @State private var error: String?
+
+    private func insertImmediately() {
+        guard let chatID, store.canInsert(chatID) else { return }
+        preview = false
+        store.send(chatID, insert: true)
+    }
 
     private func addImages() {
         let panel = NSOpenPanel()
@@ -776,6 +783,8 @@ struct MessageInput: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        let shortcut: (() -> Void)? = busy ? { insertImmediately() } : nil
+        let empty = images?.isEmpty != false && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(alignment: .leading, spacing: 6) {
             Thumbnails(images: images ?? []) { image in
                 images?.removeAll { $0.id == image.id }
@@ -790,7 +799,7 @@ struct MessageInput: View {
                 ZStack(alignment: .topLeading) {
                     if text.isEmpty {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(verbatim: hint ?? (busy ? "准备下一条消息…" : "给 Codex 发送消息…"))
+                            Text(verbatim: hint ?? (busy ? "继续输入，回车排队…" : "给 Codex 发送消息…"))
                                 .fixedSize(horizontal: false, vertical: true)
                             if hint != nil {
                                 Text("Tab ⇥").font(.caption).fixedSize()
@@ -802,11 +811,24 @@ struct MessageInput: View {
                         .padding(.horizontal, 5).padding(.vertical, 7).allowsHitTesting(false)
                     }
                     Composer(text: $text, images: $images, error: $error,
-                             suggestion: hint == nil ? .constant(nil) : suggestion) {
-                        if !busy { action() }
-                    }
+                             suggestion: hint == nil ? .constant(nil) : suggestion,
+                             insertImmediately: shortcut, submit: action)
                 }
                 .frame(minHeight: 44, alignment: .top)
+            }
+            if busy, let chatID, !empty {
+                HStack {
+                    Spacer()
+                    Button("立即插入 ⌘↩", action: insertImmediately)
+                        .disabled(!store.canInsert(chatID))
+                        .help("Command + Enter 将补充内容直接发给正在执行的任务")
+                    Button("排队 ↩") {
+                        preview = false
+                        action()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .help("本轮成功结束后按顺序发送")
+                }.controlSize(.small)
             }
             HStack(spacing: 8) {
                 Button(action: addImages) {
@@ -819,7 +841,7 @@ struct MessageInput: View {
                     .hoverBackground(0).disabled(text.isEmpty && !preview)
                 Button {
                     preview = false
-                    action()
+                    if busy, let chatID { store.stop(chatID) } else { action() }
                 } label: {
                     Image(systemName: busy ? "stop.fill" : "arrow.up")
                         .font(.system(size: busy ? 12 : 16, weight: .semibold))
@@ -936,9 +958,35 @@ struct Conversation: View {
                     .id(request.id)
                     .frame(maxWidth: 800).padding(.horizontal, 24)
             }
+            if let queue = chat.queued, !queue.isEmpty {
+                VStack(spacing: 5) {
+                    HStack {
+                        Text("待发送 · \(queue.count)").foregroundStyle(.secondary)
+                        Spacer()
+                        if !busy { Button("继续发送") { store.resumeQueue(chat.id) } }
+                    }
+                    ScrollView {
+                        VStack(spacing: 4) {
+                            ForEach(queue) { message in
+                                HStack {
+                                    if store.inserting[chat.id] == message.id { Text("插入中…").foregroundStyle(.secondary) }
+                                    if let images = message.images, !images.isEmpty {
+                                        Label("\(images.count)", systemImage: "photo")
+                                    }
+                                    Text(verbatim: message.text).lineLimit(1).help(message.text)
+                                    Spacer()
+                                    Button { store.removeQueued(chat.id, message) } label: {
+                                        Image(systemName: "xmark.circle")
+                                    }.buttonStyle(.plain).help("移除消息").disabled(store.inserting[chat.id] == message.id)
+                                }.frame(height: 22)
+                            }
+                        }
+                    }.frame(height: CGFloat(min(queue.count, 3) * 26))
+                }.font(.callout).frame(maxWidth: 760).padding(.horizontal, 32)
+            }
             MessageInput(store: store, directory: chat.directory, text: $chat.draft, images: $chat.draftImages, settings: $chat.options,
-                         suggestion: $chat.suggestion, busy: busy) {
-                if busy { store.stop(chat.id) } else { store.send(chat.id) }
+                         suggestion: $chat.suggestion, busy: busy, chatID: chat.id) {
+                store.send(chat.id)
             }
             .onChange(of: chat.options) { store.save() }
             .onChange(of: chat.suggestion) { store.scheduleSave() }
