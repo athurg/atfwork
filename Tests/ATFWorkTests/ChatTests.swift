@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import AppKit
 @testable import ATFWork
 
 @MainActor @Test func concurrentAndResume() async throws {
@@ -40,7 +41,13 @@ import Foundation
     assert turn["method"]=="turn/start" and b["threadId"]==token
     assert b["approvalsReviewer"]==a["approvalsReviewer"]
     if resume: assert b["effort"]=="high" and b["model"]=="test"
-    prompt=b["input"][0]["text"]
+    if b["input"][0]["type"]=="localImage":
+        assert len(b["input"])==1 and b["input"][0]["path"].endswith(".png")
+        prompt="image only"
+    else:
+        prompt=b["input"][0]["text"]
+        if prompt=="again":
+            assert b["input"][1]["type"]=="localImage"
     send(id=4,result={})
     if prompt=="wait":
         read()
@@ -75,6 +82,8 @@ import Foundation
     store.save()
     let restored = Store(file: file, binary: tool.path)
     let id = restored.chats[0].id
+    let image = Attachment(id: UUID())
+    restored.chats[0].draftImages = [image]
     restored.chats[0].draft = "again"
     restored.send(id)
     await restored.running[id]?.value
@@ -106,6 +115,19 @@ import Foundation
     restored.send(other)
     await restored.running[other]?.value
     #expect(restored.chats[1].messages.last?.kind == .assistant)
+    restored.begin(in: folders[0].path)
+    restored.pending.images = [image]
+    restored.sendFirstMessage()
+    let imageID = try #require(restored.selected)
+    await restored.running[imageID]?.value
+    let history = Store(file: file, binary: nil)
+    #expect(history.chats[0].messages.first?.images == [image])
+    #expect(history.chats[0].messages.last?.text == "image only")
+    #expect(history.chats[0].draftImages == nil)
+    history.chats[0].draftImages = [image]
+    history.send(imageID)
+    await history.running[imageID]?.value
+    #expect(history.chats[0].draftImages == [image])
 }
 
 @MainActor @Test func projectsAndRecency() throws {
@@ -216,4 +238,58 @@ import Foundation
     #expect(fm.fileExists(atPath: temp.directory))
     #expect(store.projects.count == 1)
     await store.running[temp.id]?.value
+}
+
+@MainActor @Test func markdownBlocks() throws {
+    let view = MarkdownView("""
+    # 标题
+
+    - **重点**
+    - 第二项
+
+    > 引用
+
+    ```swift
+    print(42)
+    ```
+
+    | A | B |
+    |---|---|
+    | 1 | 2 |
+    """)
+    #expect(view.blocks.first?.heading == 1)
+    #expect(view.blocks.filter { $0.prefix == "•" }.count == 2)
+    #expect(view.blocks.contains { $0.quoted })
+    #expect(view.blocks.contains { $0.language == "swift" && String($0.content.characters).contains("print(42)") })
+    #expect(view.blocks.filter { $0.tableID != nil }.count == 4)
+}
+
+@MainActor @Test func imageClipboardAndFiles() throws {
+    let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 16,
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+    let data = try #require(bitmap.tiffRepresentation)
+    #expect(Attachment.isImage(file: nil, types: [.tiff]))
+    let png = try Attachment.png(data)
+    #expect(NSBitmapImageRep(data: png)?.pixelsWide == 32)
+    #expect(Attachment.isImage(file: URL(fileURLWithPath: "/tmp/截图.png"), types: [.fileURL]))
+    #expect(!Attachment.isImage(file: URL(fileURLWithPath: "/tmp/a.txt"), types: [.fileURL]))
+    #expect(!Attachment.isImage(file: nil, types: [.string]))
+}
+
+@MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["TEST_PASTEBOARD"] == "1"))
+func macPasteboard() throws {
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    board.clearContents()
+    let png = try Data(contentsOf: URL(fileURLWithPath: "Resources/ATFWork.icns"))
+    let data = try Attachment.png(png)
+    #expect(board.setData(data, forType: .png))
+    let source = try #require(Attachment.sources(board).first)
+    let image = try Attachment(item: source)
+    defer { try? FileManager.default.removeItem(at: image.url) }
+    #expect(image.thumbnail != nil)
+    board.clearContents()
+    #expect(board.writeObjects([image.url as NSURL]))
+    #expect(Attachment.sources(board).count == 1)
 }

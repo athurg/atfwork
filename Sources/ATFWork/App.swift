@@ -11,6 +11,7 @@ struct ATFWorkApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     for id in Array(store.running.keys) { store.stop(id) }
                     store.save()
+                    store.discardPendingImages()
                 }
         }
         .defaultSize(width: 1060, height: 740)
@@ -176,7 +177,7 @@ struct NewConversation: View {
                 .help(store.pending.directory ?? "临时文件可能被系统清理，请及时另存重要内容。")
                 .padding(.horizontal, 24).padding(.vertical, 10)
             SessionControls(settings: $store.pending.options, store: store)
-            MessageInput(text: $store.pending.text, busy: false, action: store.sendFirstMessage)
+            MessageInput(store: store, text: $store.pending.text, images: $store.pending.images, busy: false, action: store.sendFirstMessage)
                 .id(store.pending.directory)
         }
         .frame(maxWidth: 720).frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -186,43 +187,54 @@ struct NewConversation: View {
 }
 
 struct MessageInput: View {
+    let store: Store
     @Binding var text: String
+    @Binding var images: [Attachment]?
     let busy: Bool
     let action: () -> Void
-    @FocusState private var focused: Bool
+    @State private var preview = false
+    @State private var error: String?
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .bottom, spacing: 12) {
-                TextField("给 Codex 发送消息", text: $text, axis: .vertical)
-                    .textFieldStyle(.plain).font(.system(size: 15)).lineLimit(1...10)
-                    .focused($focused).padding(.vertical, 7)
-                    .onKeyPress(keys: [.return]) { press in
-                        if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
-                            if editor.hasMarkedText() { return .ignored }
-                            if press.modifiers.contains(.shift) {
-                                editor.insertText("\n", replacementRange: editor.selectedRange())
-                                return .handled
+            VStack(alignment: .leading, spacing: 6) {
+                Thumbnails(images: images ?? []) { image in
+                    images?.removeAll { $0.id == image.id }
+                    store.discardIfUnused(image)
+                }
+                HStack(alignment: .bottom, spacing: 12) {
+                    if preview {
+                        ScrollView {
+                            MarkdownView(text).frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(height: 160).textSelection(.enabled)
+                    } else {
+                        Composer(text: $text, images: $images, error: $error) {
+                            if !busy { action() }
+                        }
+                        .overlay(alignment: .topLeading) {
+                            if text.isEmpty {
+                                Text("给 Codex 发送消息").foregroundStyle(.tertiary)
+                                    .padding(.top, 7).padding(.leading, 5).allowsHitTesting(false)
                             }
                         }
-                        if press.modifiers.contains(.shift) {
-                            text.append("\n")
-                            return .handled
-                        }
-                        if !busy { action() }
-                        return .handled
                     }
-                Button {
-                    action()
-                    focused = true
-                } label: {
-                    Image(systemName: busy ? "stop.circle.fill" : "arrow.up.circle.fill")
-                        .font(.system(size: 31)).foregroundStyle(.tint)
+                    Button { preview.toggle() } label: {
+                        Image(systemName: preview ? "pencil" : "eye").frame(width: 28, height: 32)
+                    }.buttonStyle(.plain).help(preview ? "编辑 Markdown" : "预览 Markdown")
+                        .disabled(text.isEmpty && !preview)
+                    Button {
+                        preview = false
+                        action()
+                    } label: {
+                        Image(systemName: busy ? "stop.circle.fill" : "arrow.up.circle.fill")
+                            .font(.system(size: 31)).foregroundStyle(.tint)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!busy && images?.isEmpty != false && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .help(busy ? "停止" : "发送")
                 }
-                .buttonStyle(.plain)
-                .disabled(!busy && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .help(busy ? "停止" : "发送")
             }
+            .font(.system(size: 15))
             .padding(14)
             .background(.background, in: RoundedRectangle(cornerRadius: 19))
             .overlay(RoundedRectangle(cornerRadius: 19).stroke(.quaternary))
@@ -230,7 +242,9 @@ struct MessageInput: View {
             .frame(maxWidth: 800).padding(.horizontal, 24)
             Text("Return 发送  ·  Shift Return 换行").font(.caption).foregroundStyle(.secondary).padding(.vertical, 10)
         }
-        .onAppear { focused = true }
+        .alert("图片导入失败", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("好") { error = nil }
+        } message: { Text(error ?? "") }
     }
 }
 
@@ -290,9 +304,10 @@ struct Conversation: View {
             }
             SessionControls(settings: $chat.options, store: store)
                 .disabled(busy).onChange(of: chat.options) { store.save() }
-            MessageInput(text: $chat.draft, busy: busy) {
+            MessageInput(store: store, text: $chat.draft, images: $chat.draftImages, busy: busy) {
                 if busy { store.stop(chat.id) } else { store.send(chat.id) }
             }
+            .onChange(of: chat.draftImages) { store.scheduleSave() }
             .onChange(of: chat.draft) { store.scheduleSave() }
         }
         .navigationTitle(chat.isTemporary ? "临时会话" : chat.folder)
@@ -312,7 +327,10 @@ struct MessageRow: View {
         Group {
             switch message.kind {
             case .user:
-                Text(message.text).padding(.horizontal, 15).padding(.vertical, 11)
+                VStack(alignment: .leading, spacing: 7) {
+                    Thumbnails(images: message.images ?? [])
+                    if !message.text.isEmpty { MarkdownView(message.text) }
+                }.padding(.horizontal, 15).padding(.vertical, 11)
                     .background(Color.accentColor.opacity(0.11), in: RoundedRectangle(cornerRadius: 16))
                     .padding(.leading, 44).frame(maxWidth: .infinity, alignment: .trailing)
             case .assistant:
@@ -321,26 +339,7 @@ struct MessageRow: View {
                         Label("Codex", systemImage: "chevron.right.2").font(.headline)
                         CopyButton(text: message.text)
                     }
-                    ForEach(Array(message.text.components(separatedBy: "```").enumerated()), id: \.offset) { n, part in
-                        if n % 2 == 0 {
-                            let prose = part.trimmingCharacters(in: .newlines)
-                            if !prose.isEmpty {
-                                Text((try? AttributedString(markdown: prose, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(prose))
-                                    .lineSpacing(4)
-                            }
-                        } else {
-                            let pieces = part.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-                            let code = String(pieces.last ?? "")
-                            VStack(alignment: .leading) {
-                                HStack {
-                                    Text(pieces.count > 1 ? String(pieces[0]) : "").foregroundStyle(.secondary)
-                                    Spacer()
-                                    CopyButton(text: code)
-                                }
-                                ScrollView(.horizontal) { Text(code).font(.system(.body, design: .monospaced)) }
-                            }.padding(12).background(.quinary, in: RoundedRectangle(cornerRadius: 10))
-                        }
-                    }
+                    MarkdownView(message.text)
                 }
             case .activity:
                 DisclosureGroup {

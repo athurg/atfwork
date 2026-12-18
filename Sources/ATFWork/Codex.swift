@@ -63,7 +63,7 @@ struct Codex {
         }
     }
 
-    static func run(directory: String, thread: String?, prompt: String?, options: Options = Options(),
+    static func run(directory: String, thread: String?, prompt: String?, images: [Attachment] = [], options: Options = Options(),
                     binary: String? = executable) -> AsyncStream<Event> {
         AsyncStream { stream in
             guard let binary else {
@@ -99,7 +99,7 @@ struct Codex {
                     try? input.fileHandleForWriting.close()
                     stream.finish()
                 }
-                var rpc = Session(directory: directory, thread: thread, prompt: prompt,
+                var rpc = Session(directory: directory, thread: thread, prompt: prompt, images: images,
                                   options: options, writer: input.fileHandleForWriting, stream: stream)
                 do {
                     try rpc.start()
@@ -130,6 +130,7 @@ private struct Session {
     let directory: String
     var thread: String?
     let prompt: String?
+    let images: [Attachment]
     let options: Options
     let writer: FileHandle
     let stream: AsyncStream<Event>.Continuation
@@ -224,7 +225,9 @@ private struct Session {
             thread = key
             stream.yield(.thread(key))
             var params = settings
-            params["input"] = [["type": "text", "text": prompt]]
+            var inputs: [JSON] = images.map { ["type": "localImage", "path": $0.url.path] }
+            if !prompt.isEmpty { inputs.insert(["type": "text", "text": prompt], at: 0) }
+            params["input"] = inputs
             params["effort"] = options.effort
             try send("turn/start", 4, params)
         default: break

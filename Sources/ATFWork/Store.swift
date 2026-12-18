@@ -6,6 +6,7 @@ struct Message: Identifiable, Codable {
     var kind: Kind
     var text: String
     var detail = ""
+    var images: [Attachment]?
 }
 
 struct Chat: Identifiable, Codable {
@@ -17,12 +18,14 @@ struct Chat: Identifiable, Codable {
     var thread: String?
     var options: Options?
     var draft = ""
+    var draftImages: [Attachment]?
     var messages: [Message] = [] {
         didSet { updatedAt = Date() }
     }
     var folder: String { URL(fileURLWithPath: directory).lastPathComponent }
     var title: String {
         guard let first = messages.first(where: { $0.kind == .user }) else { return "新会话" }
+        if first.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "图片" }
         return String(first.text.prefix(48)).replacingOccurrences(of: "\n", with: " ")
     }
 }
@@ -31,6 +34,7 @@ struct NewChatDraft {
     var directory: String?
     var options: Options?
     var text = ""
+    var images: [Attachment]?
 }
 
 private struct Archive: Codable {
@@ -52,7 +56,7 @@ final class Store {
 
     func sendFirstMessage() {
         let draft = pending
-        guard selected == nil, !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard selected == nil, draft.images?.isEmpty == false || !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if let directory = draft.directory {
             var folder: ObjCBool = false
             guard FileManager.default.fileExists(atPath: directory, isDirectory: &folder), folder.boolValue else {
@@ -63,7 +67,8 @@ final class Store {
         } else {
             createTemporary(options: draft.options, text: draft.text)
         }
-        guard let selected else { return }
+        guard let selected, let index = chats.firstIndex(where: { $0.id == selected }) else { return }
+        chats[index].draftImages = draft.images
         pending = NewChatDraft()
         send(selected)
     }
@@ -145,6 +150,20 @@ final class Store {
         } catch { issue = "保存失败：\(error.localizedDescription)" }
     }
 
+    func discardIfUnused(_ image: Attachment) {
+        guard !chats.contains(where: { chat in
+            chat.draftImages?.contains(image) == true ||
+            chat.messages.contains { $0.images?.contains(image) == true }
+        }), pending.images?.contains(image) != true else { return }
+        try? FileManager.default.removeItem(at: image.url)
+    }
+
+    func discardPendingImages() {
+        let images = pending.images ?? []
+        pending.images = nil
+        for image in images { discardIfUnused(image) }
+    }
+
     func scheduleSave() {
         pendingSave?.cancel()
         pendingSave = Task {
@@ -221,17 +240,19 @@ final class Store {
         guard running[id] == nil, let i = chats.firstIndex(where: { $0.id == id }) else { return }
         let options = chats[i].options ?? Options()
         let prompt = chats[i].draft
-        guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let images = chats[i].draftImages ?? []
+        guard !images.isEmpty || !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         checkDirectory(id)
         guard missingTemporary != id else { return }
         let directory = chats[i].directory, thread = chats[i].thread
         chats[i].draft = ""
-        chats[i].messages.append(Message(kind: .user, text: prompt))
+        chats[i].draftImages = nil
+        chats[i].messages.append(Message(kind: .user, text: prompt, images: images))
         save()
         running[id] = Task {
             guard !Task.isCancelled else { return }
             var items: [String: Int] = [:]
-            for await event in Codex.run(directory: directory, thread: thread, prompt: prompt, options: options, binary: binary) {
+            for await event in Codex.run(directory: directory, thread: thread, prompt: prompt, images: images, options: options, binary: binary) {
                 guard !Task.isCancelled, let index = chats.firstIndex(where: { $0.id == id }) else { return }
                 switch event {
                 case .approval(let request): approvals[id, default: []].append(request)
@@ -239,7 +260,10 @@ final class Store {
                 case .thread(let key): chats[index].thread = key
                 case .failure(let error):
                     chats[index].messages.append(Message(kind: .notice, text: error))
-                    if chats[index].draft.isEmpty { chats[index].draft = prompt }
+                    if chats[index].draft.isEmpty && chats[index].draftImages?.isEmpty != false {
+                        chats[index].draft = prompt
+                        chats[index].draftImages = images
+                    }
                 case .complete: break
                 case .activity, .reply:
                     let key: String
