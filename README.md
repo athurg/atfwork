@@ -1,10 +1,20 @@
 # ATFWork
 
-原生 macOS 多会话 Codex 客户端。使用 SwiftUI、AppKit 和 Foundation，无第三方包依赖。需要 macOS 14 或以上、Swift 6 和已登录的 Codex CLI。本机验证使用 codex-cli 0.179.0。
+原生 macOS 多会话 Codex 客户端。使用 SwiftUI、AppKit 和 Foundation，无第三方包依赖。使用时需要已登录的 Codex CLI，本机验证使用 codex-cli 0.179.0。仅从源码构建时需要 Swift 6。
+
+## 一行安装
+
+适用于运行 macOS 14 或更高版本的 Apple Silicon Mac。在终端运行以下命令，将[最新正式版](https://github.com/athurg/atfwork/releases/latest)安装到当前用户的「应用程序」文件夹，无需管理员权限。
+
+```sh
+curl -fsSL https://github.com/athurg/atfwork/releases/latest/download/ATFWork.zip | ditto -xk - ~/Applications
+```
+
+发布包使用临时签名，未经 Apple 公证。若已安装 ATFWork，请先退出应用再运行命令。
 
 ## 开始使用
 
-双击 `dist/ATFWork.app` 打开应用。
+在 Finder 中按 ⇧⌘G，输入 `~/Applications` 并回车，双击 `ATFWork.app` 打开应用。
 
 - 点击侧栏右上角的方框铅笔图标或按 ⌘N 打开新建会话页。窗口控制按钮旁的侧栏按钮可切换侧栏显示。可先选模型、思考深度和审批方式。发送第一条消息时才创建会话，未发送的新会话草稿只在本次运行期间保留。
 - 默认不选目录，发送后使用独立的随机临时目录。聊天记录会保留，右上角的 Finder 和终端按钮可分别在这两个应用中打开当前会话的工作目录。临时目录中的重要文件请及时另存。若系统清理了目录，可创建空目录继续。
