@@ -5,9 +5,15 @@ import UniformTypeIdentifiers
 struct ATFWorkApp: App {
     private let instanceLock = InstanceLock.acquire()
     @State private var store = Store()
+    @State private var updates = UpdateChecker()
+    @AppStorage("automaticUpdates") private var automaticUpdates = true
+    @AppStorage("includePreview") private var includePreview = false
     var body: some Scene {
         Window(Edition.name, id: "main") {
             Workspace(store: store)
+                .task(id: [automaticUpdates, includePreview]) {
+                    if automaticUpdates { await updates.monitor(includePreview: includePreview) }
+                }
                 .task(id: store.modelDirectory) { await store.loadModels() }
                 .task { await store.refreshQuota() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
@@ -18,6 +24,20 @@ struct ATFWorkApp: App {
         }
         .defaultSize(width: 1060, height: 740)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button(updates.checking ? "正在检查更新…" : "检查更新…") {
+                    Task { await updates.check(includePreview: includePreview, manual: true) }
+                }
+                .disabled(updates.checking)
+                Menu("更新设置") {
+                    Toggle("自动检查更新", isOn: $automaticUpdates)
+                    Divider()
+                    Picker("检查范围", selection: $includePreview) {
+                        Text("仅正式版").tag(false)
+                        Text("正式版及开发版").tag(true)
+                    }.pickerStyle(.inline)
+                }
+            }
             CommandGroup(replacing: .newItem) {
                 Button("新建会话") { store.begin() }.keyboardShortcut("n")
                 Button("选择其他目录…", action: store.chooseFolder).keyboardShortcut("n", modifiers: [.command, .shift])

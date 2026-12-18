@@ -8,6 +8,11 @@ case "${1:-release}" in
 esac
 ./swift-local build -c release -debug-info-format none
 bin=$(./swift-local build -c release -debug-info-format none --show-bin-path)
+revision=$(git rev-parse HEAD 2>/dev/null || true)
+version=1.1.0
+if [[ "${GITHUB_REF_TYPE:-}" == tag && "${GITHUB_REF_NAME:-}" =~ '^v?[0-9]+[.][0-9]+[.][0-9]+$' ]]; then
+    version=${GITHUB_REF_NAME#v}
+fi
 package_app() {
     local name="$1" identifier="$2" icon="$3" executable="$4"
     local app="$PWD/dist/$name.app"
@@ -26,7 +31,8 @@ package_app() {
 <key>LSMultipleInstancesProhibited</key><true/>
 <key>CFBundleExecutable</key><string>$executable</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.0.0</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>ATFWorkRevision</key><string>$revision</string>
 <key>CFBundleVersion</key><string>1</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>
