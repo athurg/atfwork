@@ -987,12 +987,18 @@ struct Conversation: View {
                         VStack(spacing: 4) {
                             ForEach(queue) { message in
                                 HStack {
-                                    if store.inserting[chat.id] == message.id { Text("插入中…").foregroundStyle(.secondary) }
                                     if let images = message.images, !images.isEmpty {
                                         Label("\(images.count)", systemImage: "photo")
                                     }
                                     Text(verbatim: message.text).lineLimit(1).help(message.text)
                                     Spacer()
+                                    if store.inserting[chat.id] == message.id {
+                                        Text("插入中…").foregroundStyle(.secondary)
+                                    } else if busy {
+                                        Button("立即插入") { store.insertQueued(chat.id, message.id) }
+                                            .controlSize(.small)
+                                            .disabled(!store.canInsert(chat.id))
+                                    }
                                     Button { store.removeQueued(chat.id, message) } label: {
                                         Image(systemName: "xmark.circle")
                                     }.buttonStyle(.plain).help("移除消息").disabled(store.inserting[chat.id] == message.id)

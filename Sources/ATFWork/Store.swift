@@ -525,6 +525,19 @@ final class Store {
         targets[id] != nil && inserting[id] == nil
     }
 
+    func insertQueued(_ id: UUID, _ messageID: UUID) {
+        guard let message = chats.first(where: { $0.id == id })?.queued?.first(where: { $0.id == messageID }) else { return }
+        _ = startInsertion(id, message)
+    }
+
+    private func startInsertion(_ id: UUID, _ message: Message) -> Bool {
+        guard canInsert(id), let (writer, thread, turn) = targets[id] else { return false }
+        do { try writer.insert(thread: thread, turn: turn, message: message) }
+        catch { issue = "插入失败：" + error.localizedDescription; return false }
+        inserting[id] = message.id
+        return true
+    }
+
     func removeQueued(_ id: UUID, _ message: Message) {
         guard inserting[id] != message.id, let i = chats.firstIndex(where: { $0.id == id }) else { return }
         chats[i].queued?.removeAll { $0.id == message.id }
@@ -552,12 +565,7 @@ final class Store {
         }
         guard !images.isEmpty || !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let message = Message(kind: .user, text: prompt, images: images)
-        if insert {
-            guard canInsert(id), let (writer, thread, turn) = targets[id] else { return }
-            do { try writer.insert(thread: thread, turn: turn, message: message) }
-            catch { issue = "插入失败：" + error.localizedDescription; return }
-            inserting[id] = message.id
-        }
+        if insert && !startInsertion(id, message) { return }
         if running[id] != nil {
             var queue = chats[i].queued ?? []
             if insert { queue.insert(message, at: 0) } else { queue.append(message) }
@@ -596,13 +604,12 @@ final class Store {
                     continue
                 case .inserted(let error):
                     guard let pending = inserting.removeValue(forKey: id),
-                          let first = chats[index].queued?.first, first.id == pending else { continue }
+                          let position = chats[index].queued?.firstIndex(where: { $0.id == pending }) else { continue }
                     if let error {
                         paused.insert(id)
                         chats[index].messages.append(Message(kind: .notice, text: "插入失败，消息已保留，队列已暂停。" + error))
-                    } else {
-                        chats[index].queued?.removeFirst()
-                        chats[index].messages.append(first)
+                    } else if let message = chats[index].queued?.remove(at: position) {
+                        chats[index].messages.append(message)
                     }
                 case .approval(let request): enqueue(id, request)
                 case let .phase(key, label, tool):
