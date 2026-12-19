@@ -907,7 +907,12 @@ struct Conversation: View {
     @Binding var chat: Chat
     let store: Store
     var busy: Bool { store.running[chat.id] != nil }
-    @State private var followingReply = true
+    private struct Layout: Equatable {
+        let content: CGSize
+        let viewport: CGSize
+        let nearBottom: Bool
+    }
+    @State private var lastLayout: Layout?
     var body: some View {
         VStack(spacing: 0) {
             if chat.messages.isEmpty {
@@ -925,32 +930,45 @@ struct Conversation: View {
             } else {
                 ScrollViewReader { reader in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 20) {
+                        VStack(alignment: .leading, spacing: 20) {
                             ForEach(TranscriptBlock.group(chat.messages)) { block in
                                 if block.first.kind == .activity {
                                     ToolGroup(block: block, active: busy && block.items.last?.id == chat.messages.last?.id)
                                 } else {
-                                    MessageRow(message: block.first, directory: chat.directory)
+                                    MessageRow(message: block.first, directory: chat.directory,
+                                               streaming: busy && block.first.id == chat.messages.last?.id)
                                 }
                             }
                             if busy, let progress = store.progress[chat.id] {
                                 TurnStatus(progress: progress, waiting: store.approvals[chat.id]?.first != nil)
                             }
-                            Color.clear.frame(height: 1).id("bottom")
-                                .onGeometryChange(for: Bool.self) { proxy in
-                                    guard let viewport = proxy.bounds(of: .scrollView) else { return true }
-                                    return viewport.maxY >= -48
-                                } action: { followingReply = $0 }
-                                .onDisappear { followingReply = false }
                         }
                         .frame(maxWidth: 800).padding(26).frame(maxWidth: .infinity)
+                        .overlay(alignment: .bottom) { Color.clear.frame(height: 1).id("bottom") }
+                        .onGeometryChange(for: Layout?.self) { proxy in
+                            proxy.bounds(of: .scrollView).map {
+                                Layout(content: proxy.size, viewport: $0.size, nearBottom: proxy.size.height - $0.maxY <= 48)
+                            }
+                        } action: { layout in
+                            guard let layout else { return }
+                            let previous = lastLayout
+                            lastLayout = layout
+                            // Decide from the position before reflow, even for a multi-screen delta.
+                            if previous == nil || (busy && previous?.nearBottom == true &&
+                                (previous?.content != layout.content || previous?.viewport != layout.viewport)) {
+                                reader.scrollTo("bottom", anchor: .bottom)
+                            }
+                        }
                     }
                     .defaultScrollAnchor(.bottom)
-                    .onChange(of: chat.messages.count) { reader.scrollTo("bottom", anchor: .bottom) }
-                    .onChange(of: chat.messages.last?.text.utf8.count) {
-                        if followingReply, busy, chat.messages.last?.kind == .assistant { reader.scrollTo("bottom", anchor: .bottom) }
+                    .onChange(of: chat.messages.count) {
+                        if lastLayout?.nearBottom != false || chat.messages.last?.kind == .user {
+                            reader.scrollTo("bottom", anchor: .bottom)
+                        }
                     }
-                    .onChange(of: busy) { reader.scrollTo("bottom", anchor: .bottom) }
+                    .onChange(of: busy) {
+                        if lastLayout?.nearBottom != false { reader.scrollTo("bottom", anchor: .bottom) }
+                    }
                 }
             }
             if let request = store.approvals[chat.id]?.first {
@@ -1018,9 +1036,42 @@ struct MessageTime: View {
     }
 }
 
+// Coalesce deltas without delaying the first frame or the completed reply.
+private struct ReplyMarkdown: View {
+    let text: String
+    let directory: String
+    let streaming: Bool
+    @State private var displayed: String?
+    @State private var pending: String?
+
+    var body: some View {
+        MarkdownView(streaming ? displayed ?? text : text, directory: directory)
+            .equatable()
+            .onChange(of: text) {
+                if streaming { pending = text }
+            }
+            .task(id: streaming) {
+                guard streaming else {
+                    displayed = nil
+                    pending = nil
+                    return
+                }
+                displayed = text
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                    if let pending {
+                        displayed = pending
+                        self.pending = nil
+                    }
+                }
+            }
+    }
+}
+
 struct MessageRow: View {
     let message: Message
     let directory: String
+    let streaming: Bool
     @State private var hovering = false
     var body: some View {
         VStack(alignment: message.kind == .user ? .trailing : .leading, spacing: 7) {
@@ -1029,7 +1080,7 @@ struct MessageRow: View {
             case .user:
                 VStack(alignment: .leading, spacing: 7) {
                     Thumbnails(images: message.images ?? [])
-                    if !message.text.isEmpty { MarkdownView(message.text, directory: directory) }
+                    if !message.text.isEmpty { MarkdownView(message.text, directory: directory).equatable() }
                 }.fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 15).padding(.vertical, 11)
                     .background(Color.blue.opacity(0.10), in: RoundedRectangle(cornerRadius: 21))
@@ -1037,7 +1088,7 @@ struct MessageRow: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
             case .assistant:
                 let reply = message.replyText
-                MarkdownView(reply, directory: directory)
+                ReplyMarkdown(text: reply, directory: directory, streaming: streaming)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.trailing, 22)

@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct MarkdownView: View {
+struct MarkdownView: View, Equatable {
     struct Block {
         var content: AttributedString
         var heading: Int?
@@ -34,7 +34,13 @@ struct MarkdownView: View {
         }
     }
 
-    let blocks: [Block]
+    private let source: String
+    private let directory: String?
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.source == rhs.source && lhs.directory == rhs.directory
+    }
+
     @State private var openError: String?
 
     private func openFile(_ url: URL) {
@@ -60,10 +66,14 @@ struct MarkdownView: View {
     }
 
     init(_ source: String, directory: String? = nil) {
+        self.source = source
+        self.directory = directory
+    }
+
+    var blocks: [Block] {
         let base = directory.map { URL(fileURLWithPath: $0, isDirectory: true) }
         guard var parsed = try? AttributedString(markdown: source, baseURL: base) else {
-            blocks = [Block(content: AttributedString(source))]
-            return
+            return [Block(content: AttributedString(source))]
         }
         // AppKit needs standalone URLs when SwiftUI hands off a clicked link.
         for (link, range) in parsed.runs[\.link] {
@@ -94,16 +104,17 @@ struct MarkdownView: View {
             }
             result.append(block)
         }
-        blocks = result.isEmpty ? [Block(content: AttributedString(source))] : result
+        return result.isEmpty ? [Block(content: AttributedString(source))] : result
     }
 
     var body: some View {
+        let blocks = self.blocks
         VStack(alignment: .leading, spacing: 7) {
             ForEach(blocks.indices, id: \.self) { index in
                 let block = blocks[index]
                 if let table = block.tableID {
                     if index == 0 || blocks[index - 1].tableID != table {
-                        tableView(blocks.filter { $0.tableID == table })
+                        tableView(Array(blocks[index...].prefix { $0.tableID == table }))
                     }
                 } else if block.divider {
                     Divider()
@@ -185,11 +196,12 @@ struct MarkdownView: View {
 
     private func tableView(_ cells: [Block]) -> some View {
         let rows = cells.indices.filter { $0 == 0 || cells[$0].rowID != cells[$0 - 1].rowID }
+        let ranges = Array(zip(rows, rows.dropFirst() + [cells.endIndex]).map { $0..<$1 })
         return ScrollView(.horizontal) {
             Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 8) {
-                ForEach(rows, id: \.self) { start in
+                ForEach(ranges, id: \.lowerBound) { row in
                     GridRow {
-                        ForEach(cells.indices.filter { cells[$0].rowID == cells[start].rowID }, id: \.self) { i in
+                        ForEach(row, id: \.self) { i in
                             Text(cells[i].content).fontWeight(cells[i].header ? .bold : .regular)
                         }
                     }
