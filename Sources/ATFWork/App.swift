@@ -645,12 +645,11 @@ struct Workspace: View {
                     .allowsHitTesting(false)
             }
         }
-        .onChange(of: store.selected, initial: true) { store.checkDirectory(store.selected) }
-        .alert("临时目录已不可用", isPresented: Binding(
+        .alert("独立会话的工作目录已不可用", isPresented: Binding(
             get: { store.missingTemporary != nil },
             set: { if !$0 { store.missingTemporary = nil } }
         ), presenting: store.missingTemporary) { id in
-            Button("创建新临时目录") { store.restoreTemporary(id) }
+            Button("创建空工作目录") { store.restoreTemporary(id) }
             Button("取消", role: .cancel) {}
         } message: { _ in
             Text("聊天记录会保留。新目录为空，原来的文件不会恢复。")
@@ -669,6 +668,8 @@ struct Workspace: View {
         let directory = URL(fileURLWithPath: path, isDirectory: true)
         var isFolder: ObjCBool = false
         guard FileManager.default.fileExists(atPath: directory.path, isDirectory: &isFolder), isFolder.boolValue else {
+            store.checkDirectory(store.selected)
+            if store.missingTemporary != nil { return }
             store.issue = "目录不存在或无法访问。\n" + directory.path
             return
         }
@@ -719,7 +720,7 @@ struct NewConversation: View {
             .padding(.top, 20)
             Text(store.pending.directory ?? "未选择目录，发送后将创建独立会话。")
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                .help(store.pending.directory ?? "临时文件可能被系统清理，请及时另存重要内容。")
+                .help(store.pending.directory ?? "独立会话的工作目录会保存在应用数据目录中。")
                 .padding(.horizontal, 24).padding(.vertical, 10)
             if store.pending.directory != nil {
                 VStack(spacing: 6) {
@@ -920,7 +921,7 @@ struct Conversation: View {
                     Image(systemName: chat.isTemporary ? "bubble.left" : "folder").font(.system(size: 36)).foregroundStyle(.tint)
                     Text(chat.isTemporary ? "独立会话" : chat.folder).font(.title.bold())
                     if chat.isTemporary {
-                        Text("聊天记录会保留。系统可能清理临时文件，请及时另存重要内容。")
+                        Text("可通过右上角的 Finder 按钮查看工作目录。")
                             .foregroundStyle(.secondary)
                     } else {
                         Text(chat.directory).foregroundStyle(.secondary).textSelection(.enabled)

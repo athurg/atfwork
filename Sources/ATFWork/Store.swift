@@ -459,7 +459,10 @@ final class Store {
 
     private func temporaryPath() throws -> String {
         let fm = FileManager.default
-        let url = fm.temporaryDirectory.appending(path: "ATFWork-" + UUID().uuidString)
+        let root = file.deletingLastPathComponent().appending(path: "Workspaces")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true,
+                               attributes: [.posixPermissions: 0o700])
+        let url = root.appending(path: UUID().uuidString)
         try fm.createDirectory(at: url, withIntermediateDirectories: false,
                                attributes: [.posixPermissions: 0o700])
         return url.path
@@ -467,7 +470,7 @@ final class Store {
 
     func createTemporary(options: Options? = nil, text: String = "") {
         do { insert(Chat(directory: try temporaryPath(), temporary: true, updatedAt: Date(), options: options, draft: text)) }
-        catch { issue = "无法创建临时目录：\(error.localizedDescription)" }
+        catch { issue = "无法创建工作目录：\(error.localizedDescription)" }
     }
 
     func checkDirectory(_ id: UUID?) {
@@ -484,10 +487,10 @@ final class Store {
               running[id] == nil else { return }
         do {
             chats[i].directory = try temporaryPath()
-            chats[i].messages.append(Message(kind: .notice, text: "已切换到新的空临时目录。"))
+            chats[i].messages.append(Message(kind: .notice, text: "已切换到新的空工作目录。"))
             missingTemporary = nil
             save()
-        } catch { issue = "无法创建临时目录：\(error.localizedDescription)" }
+        } catch { issue = "无法创建工作目录：\(error.localizedDescription)" }
     }
 
     private func insert(_ chat: Chat) {

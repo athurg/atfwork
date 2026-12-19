@@ -281,8 +281,10 @@ import AppKit
 
 @MainActor @Test func temporaryIsolationAndRecovery() throws {
     let fm = FileManager.default
-    let file = fm.temporaryDirectory.appending(path: UUID().uuidString)
-    defer { try? fm.removeItem(at: file) }
+    let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let file = root.appending(path: "chats.json")
+    let workspaces = root.appending(path: "Workspaces").path + "/"
     let store = Store(file: file)
     store.createTemporary()
     store.createTemporary()
@@ -290,17 +292,18 @@ import AppKit
     let chats = try #require(store.groupedChats[nil])
     #expect(Set(chats.map(\.directory)).count == 2)
     let first = try #require(chats.first)
-    defer { try? fm.removeItem(atPath: chats[1].directory) }
+    #expect(chats.allSatisfy { $0.directory.hasPrefix(workspaces) })
     store.chats[0].draft = "未发送"
     store.save()
     try fm.removeItem(atPath: first.directory)
     let restored = Store(file: file)
+    #expect(restored.missingTemporary == nil)
     restored.send(first.id)
     #expect(restored.missingTemporary == first.id)
     #expect(restored.chats[0].draft == "未发送")
     restored.restoreTemporary(first.id)
     let path = restored.chats[0].directory
-    defer { try? fm.removeItem(atPath: path) }
+    #expect(path.hasPrefix(workspaces))
     #expect(path != first.directory)
     #expect(fm.fileExists(atPath: path))
     #expect(Store(file: file).chats[0].directory == path)
