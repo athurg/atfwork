@@ -624,7 +624,9 @@ final class Store {
                     } else {
                         progress[id]?.change(key, label: "正在生成回复…", tool: false)
                         items[key] = chats[index].messages.count
-                        chats[index].messages.append(Message(kind: .assistant, text: text))
+                        let message = Message(kind: .assistant, text: text)
+                        progress[id]?.streamingReplies.insert(message.id)
+                        chats[index].messages.append(message)
                     }
                     continue
                 case .usage(let report, let model, let replay):
@@ -671,6 +673,9 @@ final class Store {
                         message.id = chats[index].messages[position].id
                         message.timestamp = chats[index].messages[position].timestamp
                         chats[index].messages[position] = message
+                        if message.kind == .assistant {
+                            progress[id]?.streamingReplies.remove(message.id)
+                        }
                     } else {
                         items[key] = chats[index].messages.count
                         chats[index].messages.append(message)

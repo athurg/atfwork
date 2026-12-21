@@ -18,6 +18,9 @@ package_app() {
     local app="$PWD/dist/$name.app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
     cp "Resources/$icon.icns" "$app/Contents/Resources/ATFWork.icns"
+    if [[ "$executable" == ATFWork ]]; then
+        cp -R Resources/Mermaid "$app/Contents/Resources/"
+    fi
     cp "$bin/$executable" "$app/Contents/MacOS/$executable.new"
     mv -f "$app/Contents/MacOS/$executable.new" "$app/Contents/MacOS/$executable"
     if [[ "$executable" == ATFWork ]]; then

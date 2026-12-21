@@ -937,7 +937,7 @@ struct Conversation: View {
                                     ToolGroup(block: block, active: busy && block.items.last?.id == chat.messages.last?.id)
                                 } else {
                                     MessageRow(message: block.first, directory: chat.directory,
-                                               streaming: busy && block.first.id == chat.messages.last?.id)
+                                               streaming: store.progress[chat.id]?.streamingReplies.contains(block.first.id) == true)
                                 }
                             }
                             if busy, let progress = store.progress[chat.id] {
@@ -1052,7 +1052,7 @@ private struct ReplyMarkdown: View {
     @State private var pending: String?
 
     var body: some View {
-        MarkdownView(streaming ? displayed ?? text : text, directory: directory)
+        MarkdownView(streaming ? displayed ?? text : text, directory: directory, streaming: streaming)
             .equatable()
             .onChange(of: text) {
                 if streaming { pending = text }

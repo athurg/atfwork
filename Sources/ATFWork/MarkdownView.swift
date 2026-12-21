@@ -35,10 +35,11 @@ struct MarkdownView: View, Equatable {
     }
 
     private let source: String
+    private let streaming: Bool
     private let directory: String?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.source == rhs.source && lhs.directory == rhs.directory
+        lhs.source == rhs.source && lhs.directory == rhs.directory && lhs.streaming == rhs.streaming
     }
 
     @State private var openError: String?
@@ -65,7 +66,8 @@ struct MarkdownView: View, Equatable {
         }
     }
 
-    init(_ source: String, directory: String? = nil) {
+    init(_ source: String, directory: String? = nil, streaming: Bool = false) {
+        self.streaming = streaming
         self.source = source
         self.directory = directory
     }
@@ -123,14 +125,26 @@ struct MarkdownView: View, Equatable {
                         if !block.prefix.isEmpty { Text(block.prefix).foregroundStyle(.secondary) }
                         if let language = block.language {
                             let code = String(block.content.characters)
-                            VStack(alignment: .leading) {
-                                HStack {
-                                    Text(language).foregroundStyle(.secondary)
-                                    Spacer()
-                                    CopyButton(text: code)
+                            if ["mermaid", "mmd"].contains(language.lowercased()) {
+                                if streaming {
+                                    Label("正在生成 Mermaid 图表…", systemImage: "flowchart")
+                                        .foregroundStyle(.secondary)
+                                        .padding(12)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(.quinary, in: RoundedRectangle(cornerRadius: 10))
+                                } else {
+                                    MermaidBlock(code: code)
                                 }
-                                ScrollView(.horizontal) { Text(verbatim: code).font(.system(.body, design: .monospaced)) }
-                            }.padding(12).background(.quinary, in: RoundedRectangle(cornerRadius: 10))
+                            } else {
+                                VStack(alignment: .leading) {
+                                    HStack {
+                                        Text(language).foregroundStyle(.secondary)
+                                        Spacer()
+                                        CopyButton(text: code)
+                                    }
+                                    ScrollView(.horizontal) { Text(verbatim: code).font(.system(.body, design: .monospaced)) }
+                                }.padding(12).background(.quinary, in: RoundedRectangle(cornerRadius: 10))
+                            }
                         } else if !block.appLinks.isEmpty {
                             let links = block.appLinks
                             ViewThatFits(in: .horizontal) {

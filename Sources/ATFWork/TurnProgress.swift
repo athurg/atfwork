@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct TurnProgress {
+    var streamingReplies = Set<UUID>()
     let started = Date()
     private var baseline: TokenCounts?
     private(set) var usage: TokenCounts?
