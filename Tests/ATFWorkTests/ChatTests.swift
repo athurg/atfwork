@@ -67,6 +67,13 @@ import AppKit
         return json.loads(sys.stdin.readline())
     def send(**obj):
         print(json.dumps(obj), flush=True)
+    if sys.argv[1]=="exec":
+        assert "--ephemeral" in sys.argv and "read-only" in sys.argv
+        excerpt=json.loads(sys.stdin.read().splitlines()[-1])
+        assert excerpt["question"]==excerpt["answer"]
+        with open(sys.argv[sys.argv.index("--output-last-message")+1],"w") as f:
+            f.write("标题 "+excerpt["question"])
+        sys.exit()
     assert sys.argv[1:]==["app-server"]
     home=os.environ["CODEX_HOME"]
     assert os.path.samefile(home,os.path.join(os.path.dirname(sys.argv[0]),"Codex"))
@@ -154,6 +161,11 @@ import AppKit
         store.send(store.chats[0].id)
     }
     for job in Array(store.running.values) { await job.value }
+    for _ in 0..<200 {
+        if store.chats.allSatisfy({ $0.generatedTitle != nil }) { break }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(store.chats.allSatisfy { $0.title == "标题 " + $0.folder })
     #expect(store.quota?.primary?.remaining == 77)
     #expect(store.quota?.secondary?.remaining == 0)
     #expect(store.quota?.secondary?.label("") == "7 天")
@@ -751,4 +763,22 @@ func macPasteboard() throws {
     #expect(!sent)
     editor.insertTab(nil)
     #expect(draft == "能举个例子吗？\t")
+}
+
+@MainActor @Test func chatTitlesSurviveReloadAndPreferManualChanges() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appending(path: "chats.json")
+    let store = Store(file: file, binary: nil)
+    let first = Chat(directory: "/project")
+    let second = Chat(directory: "/project")
+    store.chats = [first, second]
+    store.applyGeneratedTitle("自动标题", to: first.id)
+    store.renameChat(first.id, to: "  ")
+    store.renameChat(second.id, to: " 手动标题 ")
+    store.applyGeneratedTitle("迟到的标题", to: second.id)
+    let restored = Store(file: file, binary: nil)
+    #expect(restored.chats.map(\.title) == ["自动标题", "手动标题"])
+    restored.renameChat(first.id, to: "替换自动标题")
+    #expect(Store(file: file, binary: nil).chats.first?.title == "替换自动标题")
 }

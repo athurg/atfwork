@@ -135,6 +135,8 @@ struct Sidebar: View {
     @State private var temporaryExpanded = true
     @State private var projectsExpanded = true
     @State private var hoveredChat: UUID?
+    @State private var renaming: Chat?
+    @State private var titleDraft = ""
     @State private var deleting: Chat?
     @State private var hoveredSection: String?
 
@@ -251,6 +253,15 @@ struct Sidebar: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             store.refreshDay()
+        }
+        .alert("重命名会话", isPresented: Binding(
+            get: { renaming != nil }, set: { if !$0 { renaming = nil } }
+        ), presenting: renaming) { chat in
+            TextField("会话标题", text: $titleDraft)
+            Button("保存") { store.renameChat(chat.id, to: titleDraft) }
+                .keyboardShortcut(.defaultAction)
+                .disabled(titleDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("取消", role: .cancel) {}
         }
         .alert("删除会话？", isPresented: Binding(
             get: { deleting != nil }, set: { if !$0 { deleting = nil } }
@@ -449,6 +460,10 @@ struct Sidebar: View {
             .tag(chat.id)
             .help(chat.title)
             .contextMenu {
+                Button("重命名…", systemImage: "pencil") {
+                    titleDraft = chat.title
+                    renaming = chat
+                }
                 Button(chat.archived == true ? "取消归档" : "归档会话",
                        systemImage: chat.archived == true ? "tray.and.arrow.up" : "archivebox") {
                     store.setArchived(chat.archived != true, for: chat.id)

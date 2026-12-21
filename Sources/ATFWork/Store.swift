@@ -69,7 +69,12 @@ struct Chat: Identifiable, Codable {
     }
 
     var folder: String { URL(fileURLWithPath: directory).lastPathComponent }
+    var manualTitle: String?
+    var generatedTitle: String?
+
     var title: String {
+        if let manualTitle { return manualTitle }
+        if let generatedTitle { return generatedTitle }
         guard let first = messages.first(where: { $0.kind == .user }) else { return "新会话" }
         if first.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "图片" }
         return String(first.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(48)).replacingOccurrences(of: "\n", with: " ")
@@ -381,6 +386,35 @@ final class Store {
         selected = mostRecent(visibleChats)
     }
 
+    func renameChat(_ id: UUID, to value: String) {
+        let title = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, let i = chats.firstIndex(where: { $0.id == id }) else { return }
+        var updated = chats
+        updated[i].manualTitle = title
+        if persist(updated) { chats = updated }
+    }
+
+    func applyGeneratedTitle(_ title: String, to id: UUID) {
+        guard let i = chats.firstIndex(where: { $0.id == id }),
+              chats[i].manualTitle == nil, chats[i].generatedTitle == nil else { return }
+        var updated = chats
+        updated[i].generatedTitle = title
+        if persist(updated) { chats = updated }
+    }
+
+    private func generateTitle(for chat: Chat, question: String) {
+        guard chat.manualTitle == nil, chat.generatedTitle == nil, let binary,
+              let answer = chat.messages.last(where: { $0.kind == .assistant })?.replyText,
+              !answer.isEmpty else { return }
+        let home = codexHome, id = chat.id
+        Task { [weak self] in
+            let title = await Task.detached(priority: .utility) {
+                try? Codex.chatTitle(question: question, answer: answer, home: home, binary: binary)
+            }.value
+            if let title { self?.applyGeneratedTitle(title, to: id) }
+        }
+    }
+
     func setArchived(_ archived: Bool, for id: UUID) {
         guard running[id] == nil, let i = chats.firstIndex(where: { $0.id == id }) else { return }
         var updated = chats
@@ -590,6 +624,7 @@ final class Store {
             chats[i].draft = ""
             chats[i].draftImages = nil
         }
+        let firstTurn = !chats[i].messages.contains { $0.kind == .user }
         chats[i].messages.append(message)
         save()
         progress[id] = TurnProgress(baseline: chats[i].usage?.total)
@@ -659,6 +694,7 @@ final class Store {
                         chats[index].suggestion = suggestion
                     }
                     chats[index].finishTurn()
+                    if firstTurn { generateTitle(for: chats[index], question: prompt) }
                 case .activity, .reply:
                     let key: String
                     var message: Message
