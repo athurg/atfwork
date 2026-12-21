@@ -253,7 +253,20 @@ final class Store {
     var configuredModel: String?
     var configuredEffort: String?
     private var configuredReviewer: String?
-    var newChatOptions: Options { Options(automatic: configuredReviewer != "user") }
+    private var configuredTier: String?
+
+    func speedTier(for options: Options) -> String? {
+        let model = models.first { $0.model == (options.model ?? defaultModelID) }
+        let tier = options.serviceTier ?? configuredTier ?? model?.defaultServiceTier
+        if tier == "priority" || tier == "fast" {
+            return model?.supportsFast == false ? "default" : "priority"
+        }
+        return tier
+    }
+
+    var newChatOptions: Options {
+        Options(serviceTier: speedTier(for: Options()) ?? "default", automatic: configuredReviewer != "user")
+    }
     private var defaultsWrite: Task<Void, Never>?
     private var pendingDefaultEdits: [String: String?] = [:]
     private var defaultsRevision = 0
@@ -276,7 +289,8 @@ final class Store {
         for await event in Codex.run(home: codexHome, directory: directory, thread: nil, prompt: nil, binary: binary) {
             guard !Task.isCancelled, directory == modelDirectory, revision == defaultsRevision else { return }
             switch event {
-            case .models(let list, let model, let effort, let reviewer):
+            case .models(let list, let model, let effort, let reviewer, let tier):
+                configuredTier = tier
                 configuredModel = model
                 configuredEffort = effort
                 configuredReviewer = reviewer
@@ -589,7 +603,9 @@ final class Store {
     func send(_ id: UUID, afterSavingDefaults: Task<Void, Never>? = nil,
               insert: Bool = false, fromQueue: Bool = false) {
         guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
-        let options = chats[i].options ?? Options()
+        let preferences = chats[i].options ?? Options()
+        let options = Options(model: preferences.model, effort: preferences.effort,
+                              serviceTier: speedTier(for: preferences), automatic: preferences.automatic)
         let prompt: String
         let images: [Attachment]
         if fromQueue {

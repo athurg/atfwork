@@ -13,7 +13,7 @@ enum Event: Equatable, Sendable {
     case failure(String), complete
     case ready(TurnWriter, String, String), inserted(String?)
 
-    case approval(Approval), models([ModelOption], String?, String?, String?)
+    case approval(Approval), models([ModelOption], String?, String?, String?, String?)
 
     static func item(_ item: JSON) -> Event? {
         guard let id = item["id"] as? String else { return nil }
@@ -78,12 +78,21 @@ struct ModelOption: Codable, Sendable, Equatable, Identifiable {
     let model, displayName, defaultReasoningEffort: String
     let supportedReasoningEfforts: [Level]
     let isDefault: Bool
+    struct Tier: Codable, Sendable, Equatable { let id: String }
+    var serviceTiers: [Tier]?
+    var additionalSpeedTiers: [String]?
+    var defaultServiceTier: String?
+    var supportsFast: Bool {
+        if let serviceTiers { return serviceTiers.contains { $0.id == "priority" } }
+        return additionalSpeedTiers?.contains("fast") == true
+    }
     var id: String { model }
 }
 
 struct Options: Codable, Equatable, Sendable {
     var model: String?
     var effort: String?
+    var serviceTier: String?
     var automatic = true
 }
 
@@ -333,7 +342,7 @@ private struct Session {
         if obj["id"] as? Int == 6 {
             let config = (obj["result"] as? JSON)?["config"] as? JSON
             stream.yield(.models(models, config?["model"] as? String, config?["model_reasoning_effort"] as? String,
-                                 config?["approvals_reviewer"] as? String))
+                                 config?["approvals_reviewer"] as? String, config?["service_tier"] as? String))
             return true
         }
         // A slow or unsupported quota lookup must never interrupt a turn.
@@ -401,6 +410,7 @@ private struct Session {
             var params = settings
             params["input"] = TurnWriter.inputs(prompt, images)
             params["effort"] = options.effort
+            params["serviceTierForTurn"] = options.serviceTier
             try send("turn/start", 4, params)
             try send("account/rateLimits/read", 5, ["threadId": key, "excludeResetCreditDetails": true])
         default: break

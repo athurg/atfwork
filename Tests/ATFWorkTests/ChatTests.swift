@@ -37,7 +37,7 @@ import AppKit
     """#.write(to: tool, atomically: true, encoding: .utf8)
     try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: tool.path)
     let store = Store(file: file, binary: tool.path)
-    store.saveNewChatDefaults(["model": "test", "model_reasoning_effort": "high"])
+    store.saveNewChatDefaults(["service_tier": "default", "model": "test", "model_reasoning_effort": "high"])
     store.saveNewChatDefaults(["model_reasoning_effort": nil, "approvals_reviewer": "user"])
     await store.loadModels()
     let config = root.appending(path: "Codex/written.json")
@@ -46,6 +46,7 @@ import AppKit
     #expect(settings["model_reasoning_effort"] is NSNull)
     #expect(settings["approvals_reviewer"] as? String == "user")
     #expect(store.defaultModelID == "test")
+    #expect(store.newChatOptions.serviceTier == "default")
     #expect(!store.newChatOptions.automatic)
     #expect(store.issue == nil)
     #expect(!fm.fileExists(atPath: file.path))
@@ -87,7 +88,7 @@ import AppKit
         send(id=r["id"],result=dict(rateLimits=dict(primary=dict(usedPercent=15,windowDurationMins=300,resetsAt=1800000000))))
         sys.exit()
     if r["method"]=="model/list":
-        send(id=2,result={"data":[dict(model="test",displayName="Test",isDefault=True,defaultReasoningEffort="low",supportedReasoningEfforts=[dict(reasoningEffort="high")])]})
+        send(id=2,result={"data":[dict(model="test",displayName="Test",serviceTiers=[dict(id="priority")],isDefault=True,defaultReasoningEffort="low",supportedReasoningEfforts=[dict(reasoningEffort="high")])]})
         query=read()
         assert query["method"]=="config/read" and os.path.samefile(query["params"]["cwd"],os.getcwd())
         send(id=query["id"],result=dict(config=dict(model="configured",model_reasoning_effort="high")))
@@ -114,6 +115,7 @@ import AppKit
     else:
         prompt=b["input"][0]["text"]
         if prompt=="again":
+            assert b["serviceTierForTurn"]=="priority"
             assert b["input"][1]["type"]=="localImage"
     send(id=4,result=dict(turn=dict(id="current")))
     counts=dict(inputTokens=1000,cachedInputTokens=600,cacheWriteInputTokens=100,outputTokens=100,reasoningOutputTokens=50,totalTokens=1100)
@@ -186,7 +188,8 @@ import AppKit
     store.configuredModel = nil
     #expect(store.defaultModelID == "test")
     #expect(store.models.first?.supportedReasoningEfforts.first?.reasoningEffort == "high")
-    store.chats[0].options = Options(model: "test", effort: "high", automatic: false)
+    #expect(store.models.first?.supportsFast == true)
+    store.chats[0].options = Options(model: "test", effort: "high", serviceTier: "priority", automatic: false)
     store.save()
     let restored = Store(file: file, binary: tool.path)
     let id = restored.chats[0].id
@@ -781,4 +784,19 @@ func macPasteboard() throws {
     #expect(restored.chats.map(\.title) == ["自动标题", "手动标题"])
     restored.renameChat(first.id, to: "替换自动标题")
     #expect(Store(file: file, binary: nil).chats.first?.title == "替换自动标题")
+}
+
+@MainActor @Test func speedTracksModelSupportAndExplicitStandard() throws {
+    let store = Store(file: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString), binary: nil)
+    var model = ModelOption(model: "test", displayName: "Test", defaultReasoningEffort: "high",
+                            supportedReasoningEfforts: [], isDefault: true)
+    model.additionalSpeedTiers = ["fast"]
+    model.defaultServiceTier = "priority"
+    store.models = [model]
+    let legacy = try JSONDecoder().decode(Options.self, from: Data(#"{"automatic":true}"#.utf8))
+    #expect(store.speedTier(for: legacy) == "priority")
+    #expect(store.speedTier(for: Options(serviceTier: "default")) == "default")
+    model.serviceTiers = []
+    store.models = [model]
+    #expect(store.speedTier(for: Options(serviceTier: "priority")) == "default")
 }

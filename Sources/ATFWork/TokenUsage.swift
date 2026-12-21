@@ -103,7 +103,7 @@ struct UsageFooter: View {
         .padding(.bottom, 5)
         .help("总计 \(t.totalTokens.formatted()) Tokens · API 估算 \(cost)\n" +
               "输入 \(t.inputTokens.formatted())，含缓存命中 \(t.cachedInputTokens.formatted())、写入 \(t.writes.formatted())。\n" +
-              "输出 \(t.outputTokens.formatted())，含推理 \(t.reasoningOutputTokens.formatted())。\n按 API 标准文本价格估算，缓存写入按 30 分钟计，不含工具费。订阅实际扣费以账单为准。" +
+              "输出 \(t.outputTokens.formatted())，含推理 \(t.reasoningOutputTokens.formatted())。\n按 API 标准文本价格估算，缓存写入按 30 分钟计，不含快速模式加价和工具费。订阅实际扣费以账单为准。" +
               (usage.approximateHistory ? "\n缺少逐次明细的历史用量按首次收到该部分统计时的模型和费率估算。" : ""))
     }
 }

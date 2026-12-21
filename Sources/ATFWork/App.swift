@@ -1168,6 +1168,26 @@ struct SessionControls: View {
         guard let key else { return "默认深度" }
         return ["none":"关闭","minimal":"最低","low":"低","medium":"中","high":"高","xhigh":"极高"][key] ?? key
     }
+    private var speedMenu: some View {
+        let tier = store.speedTier(for: options) ?? "default"
+        let fastAvailable = model?.supportsFast == true
+        return Menu {
+            Picker("响应速度", selection: Binding(get: { tier }, set: { value in
+                update(defaults: ["service_tier": value]) { $0.serviceTier = value }
+            })) {
+                Text("普通").tag("default")
+                Text("快速（消耗更多额度）").tag("priority").disabled(!fastAvailable)
+            }
+            .pickerStyle(.inline)
+            if !fastAvailable { Text("当前模型未提供快速模式") }
+        } label: {
+            Text(tier == "priority" ? "快速" : tier == "default" ? "普通" : tier)
+                .foregroundStyle(tier == "priority" ? Color.accentColor : Color.secondary)
+        }
+        .fixedSize().hoverBackground().disabled(model == nil)
+        .help("响应速度独立于思考深度。快速模式可能消耗更多额度。")
+    }
+
     private var modelMenu: some View {
         Menu {
             Button("跟随 Codex 配置（\(store.defaultModelID ?? "自动")）") { update { $0.model = nil; $0.effort = nil } }
@@ -1201,6 +1221,7 @@ struct SessionControls: View {
             }
             .hoverBackground()
             .help(store.modelError ?? "选择模型 · " + modelName)
+            speedMenu
             Menu {
                 Button("默认深度") { update(defaults: ["model_reasoning_effort": nil]) { $0.effort = nil } }
                 ForEach(model?.supportedReasoningEfforts ?? [], id: \.reasoningEffort) { entry in
