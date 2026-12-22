@@ -416,6 +416,21 @@ import AppKit
     #expect(view.blocks.filter { $0.tableID != nil }.count == 4)
 }
 
+@MainActor @Test func markdownParsesInBackground() async throws {
+    let table = "| A | B |\n|---|---|\n" + (0..<20).map { "| \($0) | x |" }.joined(separator: "\n")
+    let source = (0..<30).map { "段落 \($0)" }.joined(separator: "\n\n") + "\n\n" + table
+    let directory = "/tmp/" + UUID().uuidString
+    #expect(MarkdownView.cached(source, directory: directory) == nil)
+    let document = await Task.detached { MarkdownDocument(source, directory: directory) }.value
+    // A table stays in one row, and sections cover every row once.
+    #expect(document.rows.count == 31)
+    #expect(document.sections.flatMap { Array($0) } == Array(document.rows.indices))
+    MarkdownView.store(document, for: source, directory: directory)
+    #expect(MarkdownView.cached(source, directory: directory) === document)
+    #expect(MarkdownView.cached(source, directory: directory + "/other") == nil)
+    #expect(MarkdownView(source, directory: directory).sections == document.sections)
+}
+
 @MainActor @Test func imageClipboardAndFiles() throws {
     let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 32, pixelsHigh: 16,
         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,

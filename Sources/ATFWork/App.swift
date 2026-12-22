@@ -947,17 +947,80 @@ struct Conversation: View {
     // Use one lazy stack so message and Markdown sections share a scroll position.
     private var transcriptRows: [TranscriptRow] {
         let streaming = store.progress[chat.id]?.streamingReplies
-        let directory = chat.directory
         return TranscriptBlock.group(chat.messages).flatMap { block -> [TranscriptRow] in
             let message = block.first
-            if message.kind == .assistant, streaming?.contains(message.id) != true,
-               message.text.utf8.count > 2048 {
-                let sections = MarkdownView(message.replyText, directory: directory).sections
-                if sections.count > 3 {
-                    return sections.map { TranscriptRow(block: block, section: $0) }
+            if !pendingHistory.contains(message.id), Self.isLongReply(message), streaming?.contains(message.id) != true {
+                let text = message.replyText
+                let ranges: [Range<Int>]
+                if let ready = prepared[message.id], ready.text == text {
+                    ranges = ready.ranges
+                } else {
+                    ranges = MarkdownView(text, directory: chat.directory).sections
+                }
+                if ranges.count > 3 {
+                    return ranges.map { TranscriptRow(block: block, section: $0) }
                 }
             }
             return [TranscriptRow(block: block, section: nil)]
+        }
+    }
+
+    private struct Sections {
+        let text: String
+        let ranges: [Range<Int>]
+    }
+    @State private var prepared: [UUID: Sections] = [:]
+    @State private var pendingHistory: Set<UUID> = []
+    @State private var showHistory = false
+
+    private static func isLongReply(_ message: Message) -> Bool {
+        message.kind == .assistant && message.text.utf8.count > 2048
+    }
+
+    private func prepareHistory() async {
+        let directory = chat.directory
+        let streaming = store.progress[chat.id]?.streamingReplies
+        let blocks = TranscriptBlock.group(chat.messages)
+        var ready = prepared
+
+        // Resolve cache hits before the first suspension. Consecutive tool calls count as one block.
+        let pages = [blocks.suffix(6), blocks.dropLast(6)].map { page in
+            page.reversed().compactMap { block -> Message? in
+                let message = block.first
+                guard Self.isLongReply(message), streaming?.contains(message.id) != true else { return nil }
+                let text = message.replyText
+                guard ready[message.id]?.text != text else { return nil }
+                guard let hit = MarkdownView.cached(text, directory: directory) else { return message }
+                ready[message.id] = Sections(text: text, ranges: hit.sections)
+                return nil
+            }
+        }
+        prepared = ready
+        pendingHistory = Set(pages.joined().map(\.id))
+
+        for page in pages {
+            var replies = page[...]
+            while !replies.isEmpty {
+                guard !Task.isCancelled else { return }
+                let batch = replies.prefix(16)
+                replies = replies.dropFirst(batch.count)
+                await withTaskGroup(of: (UUID, String, MarkdownDocument).self) { group in
+                    for message in batch {
+                        let id = message.id, text = message.replyText
+                        group.addTask { (id, text, MarkdownDocument(text, directory: directory)) }
+                    }
+                    for await (id, text, document) in group {
+                        guard !Task.isCancelled else { return }
+                        MarkdownView.store(document, for: text, directory: directory)
+                        ready[id] = Sections(text: text, ranges: document.sections)
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                // Publish once per batch, since each update rebuilds the transcript rows.
+                prepared = ready
+                pendingHistory.subtract(batch.map(\.id))
+            }
+            showHistory = true
         }
     }
 
@@ -965,6 +1028,7 @@ struct Conversation: View {
         let content: CGSize
         let viewport: CGSize
         let nearBottom: Bool
+        let loadingHistory: Bool
     }
     @State private var lastLayout: Layout?
     var body: some View {
@@ -981,14 +1045,19 @@ struct Conversation: View {
                     }
                     Text("Codex 可以在此目录中读取和修改文件。").foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !showHistory {
+                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
+                let loadingHistory = !pendingHistory.isEmpty
                 ScrollViewReader { reader in
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(transcriptRows) { row in
                                 let block = row.block
                                 VStack(alignment: .leading, spacing: 0) {
-                                    if block.first.kind == .activity {
+                                    if pendingHistory.contains(block.first.id) {
+                                        ProgressView().controlSize(.small)
+                                    } else if block.first.kind == .activity {
                                         ToolGroup(block: block, active: busy && block.items.last?.id == chat.messages.last?.id)
                                     } else {
                                         MessageRow(message: block.first, directory: chat.directory, section: row.section,
@@ -1005,14 +1074,15 @@ struct Conversation: View {
                         .frame(maxWidth: 800).padding(.horizontal, 26).padding(.top, 6).frame(maxWidth: .infinity)
                         .onGeometryChange(for: Layout?.self) { proxy in
                             proxy.bounds(of: .scrollView).map {
-                                Layout(content: proxy.size, viewport: $0.size, nearBottom: proxy.size.height - $0.maxY <= 48)
+                                Layout(content: proxy.size, viewport: $0.size,
+                                       nearBottom: proxy.size.height - $0.maxY <= 48, loadingHistory: loadingHistory)
                             }
                         } action: { layout in
                             guard let layout else { return }
                             let previous = lastLayout
                             lastLayout = layout
                             // Decide from the position before reflow, even for a multi-screen delta.
-                            if previous == nil || (busy && previous?.nearBottom == true &&
+                            if previous == nil || ((busy || previous?.loadingHistory == true) && previous?.nearBottom == true &&
                                 (previous?.content != layout.content || previous?.viewport != layout.viewport)) {
                                 reader.scrollTo("bottom", anchor: .bottom)
                             }
@@ -1076,6 +1146,7 @@ struct Conversation: View {
             .onChange(of: chat.draft) { store.scheduleSave() }
             if let usage = chat.usage { UsageFooter(usage: usage).padding(.top, -8) }
         }
+        .task { await prepareHistory() }
         .navigationTitle(chat.title)
         .navigationSubtitle(chat.isTemporary ? "" : chat.directory)
     }

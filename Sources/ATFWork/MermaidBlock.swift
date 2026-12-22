@@ -40,6 +40,13 @@ private struct DiagramPreview: View {
     let dark: Bool
     @State private var image: NSImage?
     @State private var height: CGFloat?
+    @State private var active = false
+    // Each web view loads its own copy of Mermaid, so start them one at a time.
+    @Observable final class Queue {
+        var ids: [UUID] = []
+    }
+    private static let queue = Queue()
+    @State private var id = UUID()
     private static let cache: NSCache<NSString, NSImage> = {
         let cache = NSCache<NSString, NSImage>()
         cache.totalCostLimit = 64 * 1024 * 1024
@@ -56,6 +63,10 @@ private struct DiagramPreview: View {
         ((dark ? "dark:" : "light:") + code) as NSString
     }
 
+    private func release() {
+        Self.queue.ids.removeAll { $0 == id }
+    }
+
     var body: some View {
         if let image {
             let diagram = Image(nsImage: image).resizable().scaledToFit().accessibilityLabel(code)
@@ -70,16 +81,41 @@ private struct DiagramPreview: View {
             Text("图表渲染失败，请检查 Mermaid 语法。").foregroundStyle(.secondary)
             DiagramSource(code: code)
         } else {
-            DiagramView(code: code, dark: dark, height: $height) { snapshot in
-                Self.cache.setObject(snapshot, forKey: Self.key(code, dark),
-                                     cost: Int(snapshot.size.width * snapshot.size.height * 16))
-                image = snapshot
+            ZStack {
+                Color.clear
+                if active {
+                    DiagramView(code: code, dark: dark, height: $height) { snapshot in
+                        Self.cache.setObject(snapshot, forKey: Self.key(code, dark),
+                                             cost: Int(snapshot.size.width * snapshot.size.height * 16))
+                        image = snapshot
+                    }
+                }
             }
             .frame(height: (height ?? 0) > 2400 ? 560 : height ?? 48)
             .frame(height: min(height ?? 48, 560), alignment: .top)
             .clipped()
             .overlay {
                 if height == nil { ProgressView().controlSize(.small) }
+            }
+            .onAppear {
+                if height == nil && !Self.queue.ids.contains(id) { Self.queue.ids.append(id) }
+            }
+            .onDisappear {
+                release()
+                if height == nil { active = false }
+            }
+            .onChange(of: height) { if height != nil { release() } }
+            .task(id: Self.queue.ids.first == id) {
+                guard Self.queue.ids.first == id else { return }
+                if let hit = Self.cache.object(forKey: Self.key(code, dark)) {
+                    image = hit
+                    release()
+                    return
+                }
+                active = true
+                // A stalled web view must not block the queue.
+                try? await Task.sleep(for: .seconds(5))
+                if !Task.isCancelled { release() }
             }
         }
     }

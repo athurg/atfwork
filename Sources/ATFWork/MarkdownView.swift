@@ -1,7 +1,74 @@
 import SwiftUI
 
+// Immutable, so long replies can be parsed away from the main actor.
+final class MarkdownDocument: Sendable {
+    typealias Block = MarkdownView.Block
+    let blocks: [Block]
+    let rows: [Range<Int>]
+    let sections: [Range<Int>]
+
+    init(_ source: String, directory: String?) {
+        let blocks = Self.parse(source, directory: directory)
+        self.blocks = blocks
+        var rows: [Range<Int>] = []
+        var i = 0
+        while i < blocks.count {
+            var end = i + 1
+            if let table = blocks[i].tableID {
+                while end < blocks.count && blocks[end].tableID == table { end += 1 }
+            }
+            rows.append(i..<end)
+            i = end
+        }
+        self.rows = rows
+        // Split only between rows so a table keeps a single grid and column widths.
+        let sectionSize = 8
+        let count = rows.count
+        sections = stride(from: 0, to: count, by: sectionSize).map {
+            $0..<min($0 + sectionSize, count)
+        }
+    }
+
+    private static func parse(_ source: String, directory: String?) -> [Block] {
+        let base = directory.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        guard var parsed = try? AttributedString(markdown: source, baseURL: base) else {
+            return [Block(content: AttributedString(source))]
+        }
+        // AppKit needs standalone URLs when SwiftUI hands off a clicked link.
+        for (link, range) in parsed.runs[\.link] {
+            guard let link, link.baseURL != nil else { continue }
+            parsed[range].link = link.absoluteURL
+        }
+        var result: [Block] = []
+        for (intent, range) in parsed.runs[\.presentationIntent] {
+            var block = Block(content: AttributedString(parsed[range]))
+            var ordinal = 1
+            for component in intent?.components ?? [] {
+                switch component.kind {
+                case .header(let level): block.heading = level
+                case .blockQuote: block.quoted = true
+                case .listItem(let number): ordinal = number
+                case .orderedList, .unorderedList:
+                    if block.depth == 0 {
+                        block.prefix = component.kind == .orderedList ? "\(ordinal)." : "•"
+                    }
+                    block.depth += 1
+                case .codeBlock(let language): block.language = language ?? ""
+                case .thematicBreak: block.divider = true
+                case .table: block.tableID = component.identity
+                case .tableHeaderRow: block.header = true; block.rowID = component.identity
+                case .tableRow: block.rowID = component.identity
+                default: break
+                }
+            }
+            result.append(block)
+        }
+        return result.isEmpty ? [Block(content: AttributedString(source))] : result
+    }
+}
+
 struct MarkdownView: View, Equatable {
-    struct Block {
+    struct Block: Sendable {
         var content: AttributedString
         var heading: Int?
         var prefix = ""
@@ -74,87 +141,36 @@ struct MarkdownView: View, Equatable {
         self.directory = directory
     }
 
-    private final class Parsed {
-        let blocks: [Block]
-        let rows: [Range<Int>]
-        let sections: [Range<Int>]
-
-        init(_ blocks: [Block]) {
-            self.blocks = blocks
-            var rows: [Range<Int>] = []
-            var i = 0
-            while i < blocks.count {
-                var end = i + 1
-                if let table = blocks[i].tableID {
-                    while end < blocks.count && blocks[end].tableID == table { end += 1 }
-                }
-                rows.append(i..<end)
-                i = end
-            }
-            self.rows = rows
-            // Split only between rows so a table keeps a single grid and column widths.
-            let sectionSize = 8
-            let count = rows.count
-            sections = stride(from: 0, to: count, by: sectionSize).map {
-                $0..<min($0 + sectionSize, count)
-            }
-        }
-    }
-
-    private static let cache: NSCache<NSArray, Parsed> = {
-        let cache = NSCache<NSArray, Parsed>()
+    // NSArray hashes only by count, which would put every entry in one bucket.
+    private static let cache: NSCache<NSString, MarkdownDocument> = {
+        let cache = NSCache<NSString, MarkdownDocument>()
         cache.countLimit = 256
         cache.totalCostLimit = 16 * 1024 * 1024
         return cache
     }()
 
-    private var parsedDocument: Parsed {
-        guard !streaming else { return Parsed(parse()) }
-        let key = [directory as Any? ?? NSNull(), source] as NSArray
-        if let hit = Self.cache.object(forKey: key) { return hit }
-        let result = Parsed(parse())
-        Self.cache.setObject(result, forKey: key, cost: source.utf8.count * 4 + result.blocks.count * 1024)
+    private static func key(_ source: String, _ directory: String?) -> NSString {
+        ((directory ?? "") + "\0" + source) as NSString
+    }
+
+    static func cached(_ source: String, directory: String?) -> MarkdownDocument? {
+        cache.object(forKey: key(source, directory))
+    }
+
+    static func store(_ document: MarkdownDocument, for source: String, directory: String?) {
+        cache.setObject(document, forKey: key(source, directory),
+                        cost: source.utf8.count * 4 + document.blocks.count * 1024)
+    }
+
+    private var parsedDocument: MarkdownDocument {
+        guard !streaming else { return MarkdownDocument(source, directory: directory) }
+        if let hit = Self.cached(source, directory: directory) { return hit }
+        let result = MarkdownDocument(source, directory: directory)
+        Self.store(result, for: source, directory: directory)
         return result
     }
 
     var blocks: [Block] { parsedDocument.blocks }
-
-    private func parse() -> [Block] {
-        let base = directory.map { URL(fileURLWithPath: $0, isDirectory: true) }
-        guard var parsed = try? AttributedString(markdown: source, baseURL: base) else {
-            return [Block(content: AttributedString(source))]
-        }
-        // AppKit needs standalone URLs when SwiftUI hands off a clicked link.
-        for (link, range) in parsed.runs[\.link] {
-            guard let link, link.baseURL != nil else { continue }
-            parsed[range].link = link.absoluteURL
-        }
-        var result: [Block] = []
-        for (intent, range) in parsed.runs[\.presentationIntent] {
-            var block = Block(content: AttributedString(parsed[range]))
-            var ordinal = 1
-            for component in intent?.components ?? [] {
-                switch component.kind {
-                case .header(let level): block.heading = level
-                case .blockQuote: block.quoted = true
-                case .listItem(let number): ordinal = number
-                case .orderedList, .unorderedList:
-                    if block.depth == 0 {
-                        block.prefix = component.kind == .orderedList ? "\(ordinal)." : "•"
-                    }
-                    block.depth += 1
-                case .codeBlock(let language): block.language = language ?? ""
-                case .thematicBreak: block.divider = true
-                case .table: block.tableID = component.identity
-                case .tableHeaderRow: block.header = true; block.rowID = component.identity
-                case .tableRow: block.rowID = component.identity
-                default: break
-                }
-            }
-            result.append(block)
-        }
-        return result.isEmpty ? [Block(content: AttributedString(source))] : result
-    }
 
     var sections: [Range<Int>] { parsedDocument.sections }
 
@@ -171,7 +187,7 @@ struct MarkdownView: View, Equatable {
         } message: { Text(openError ?? "") }
     }
 
-    private func rows(_ document: Parsed, range: Range<Int>) -> some View {
+    private func rows(_ document: MarkdownDocument, range: Range<Int>) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             ForEach(document.rows[range], id: \.lowerBound) { row in
                 let block = document.blocks[row.lowerBound]
