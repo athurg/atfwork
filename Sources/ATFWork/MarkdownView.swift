@@ -36,10 +36,11 @@ struct MarkdownView: View, Equatable {
 
     private let source: String
     private let streaming: Bool
+    private let section: Range<Int>?
     private let directory: String?
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.source == rhs.source && lhs.directory == rhs.directory && lhs.streaming == rhs.streaming
+        lhs.source == rhs.source && lhs.directory == rhs.directory && lhs.streaming == rhs.streaming && lhs.section == rhs.section
     }
 
     @State private var openError: String?
@@ -66,13 +67,59 @@ struct MarkdownView: View, Equatable {
         }
     }
 
-    init(_ source: String, directory: String? = nil, streaming: Bool = false) {
+    init(_ source: String, directory: String? = nil, streaming: Bool = false, section: Range<Int>? = nil) {
+        self.section = section
         self.streaming = streaming
         self.source = source
         self.directory = directory
     }
 
-    var blocks: [Block] {
+    private final class Parsed {
+        let blocks: [Block]
+        let rows: [Range<Int>]
+        let sections: [Range<Int>]
+
+        init(_ blocks: [Block]) {
+            self.blocks = blocks
+            var rows: [Range<Int>] = []
+            var i = 0
+            while i < blocks.count {
+                var end = i + 1
+                if let table = blocks[i].tableID {
+                    while end < blocks.count && blocks[end].tableID == table { end += 1 }
+                }
+                rows.append(i..<end)
+                i = end
+            }
+            self.rows = rows
+            // Split only between rows so a table keeps a single grid and column widths.
+            let sectionSize = 8
+            let count = rows.count
+            sections = stride(from: 0, to: count, by: sectionSize).map {
+                $0..<min($0 + sectionSize, count)
+            }
+        }
+    }
+
+    private static let cache: NSCache<NSArray, Parsed> = {
+        let cache = NSCache<NSArray, Parsed>()
+        cache.countLimit = 256
+        cache.totalCostLimit = 16 * 1024 * 1024
+        return cache
+    }()
+
+    private var parsedDocument: Parsed {
+        guard !streaming else { return Parsed(parse()) }
+        let key = [directory as Any? ?? NSNull(), source] as NSArray
+        if let hit = Self.cache.object(forKey: key) { return hit }
+        let result = Parsed(parse())
+        Self.cache.setObject(result, forKey: key, cost: source.utf8.count * 4 + result.blocks.count * 1024)
+        return result
+    }
+
+    var blocks: [Block] { parsedDocument.blocks }
+
+    private func parse() -> [Block] {
         let base = directory.map { URL(fileURLWithPath: $0, isDirectory: true) }
         guard var parsed = try? AttributedString(markdown: source, baseURL: base) else {
             return [Block(content: AttributedString(source))]
@@ -109,15 +156,27 @@ struct MarkdownView: View, Equatable {
         return result.isEmpty ? [Block(content: AttributedString(source))] : result
     }
 
+    var sections: [Range<Int>] { parsedDocument.sections }
+
     var body: some View {
-        let blocks = self.blocks
+        let document = parsedDocument
+        rows(document, range: section ?? document.rows.indices)
+        .environment(\.openURL, OpenURLAction { url in
+            guard url.isFileURL else { return .systemAction }
+            openFile(url)
+            return .handled
+        })
+        .alert("打开失败", isPresented: Binding(get: { openError != nil }, set: { if !$0 { openError = nil } })) {
+            Button("好") { openError = nil }
+        } message: { Text(openError ?? "") }
+    }
+
+    private func rows(_ document: Parsed, range: Range<Int>) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            ForEach(blocks.indices, id: \.self) { index in
-                let block = blocks[index]
-                if let table = block.tableID {
-                    if index == 0 || blocks[index - 1].tableID != table {
-                        tableView(Array(blocks[index...].prefix { $0.tableID == table }))
-                    }
+            ForEach(document.rows[range], id: \.lowerBound) { row in
+                let block = document.blocks[row.lowerBound]
+                if block.tableID != nil {
+                    tableView(Array(document.blocks[row]))
                 } else if block.divider {
                     Divider()
                 } else {
@@ -176,14 +235,6 @@ struct MarkdownView: View, Equatable {
                 }
             }
         }
-        .environment(\.openURL, OpenURLAction { url in
-            guard url.isFileURL else { return .systemAction }
-            openFile(url)
-            return .handled
-        })
-        .alert("打开失败", isPresented: Binding(get: { openError != nil }, set: { if !$0 { openError = nil } })) {
-            Button("好") { openError = nil }
-        } message: { Text(openError ?? "") }
     }
 
     private func launchButtons(_ links: [(title: String, url: URL)]) -> some View {

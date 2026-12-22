@@ -285,7 +285,12 @@ import AppKit
     store.moveProjects(from: IndexSet(integer: 0), to: 2)
     store.create(a)
     #expect(store.groupedChats[a]?.first?.id == store.selected)
-    store.chats[3].messages.append(Message(kind: .user, text: "更新"))
+    store.chats[3].messages.append(Message(kind: .assistant, text: "回复"))
+    #expect(store.groupedChats[a]?.first?.id == store.selected)
+    store.running[legacy[2].id] = Task {}
+    store.chats[3].draft = "更新"
+    store.send(legacy[2].id)
+    store.chats[0].messages.append(Message(kind: .assistant, text: "继续输出"))
     store.save()
     let reopened = Store(file: file)
     #expect(reopened.projects == [b, a])
@@ -305,6 +310,10 @@ import AppKit
     store.createTemporary()
     #expect(store.projects.isEmpty)
     let chats = try #require(store.groupedChats[nil])
+    let older = try #require(chats.last)
+    store.chats[1].messages.append(Message(kind: .assistant, text: "回复"))
+    store.chats[1].messages[0].text.append("继续输出")
+    #expect(store.groupedChats[nil]?.last?.id == older.id)
     #expect(Set(chats.map(\.directory)).count == 2)
     let first = try #require(chats.first)
     #expect(chats.allSatisfy { $0.directory.hasPrefix(workspaces) })
@@ -799,4 +808,32 @@ func macPasteboard() throws {
     model.serviceTiers = []
     store.models = [model]
     #expect(store.speedTier(for: Options(serviceTier: "priority")) == "default")
+}
+
+@MainActor @Test func pinnedChatsStayInTheirGroups() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appending(path: "chats.json")
+    let store = Store(file: file, binary: nil)
+    let old = Chat(directory: "/project", updatedAt: .distantPast)
+    let recent = Chat(directory: "/project", updatedAt: Date())
+    let temporary = Chat(directory: "/tmp/old", temporary: true, updatedAt: .distantPast)
+    let other = Chat(directory: "/tmp/new", temporary: true, updatedAt: Date())
+    store.chats = [recent, old, other, temporary]
+    store.setPinned(true, for: recent.id)
+    store.setPinned(true, for: old.id)
+    store.setPinned(true, for: temporary.id)
+    store.chats[0].lastInteractionAt = Date()
+    store.filters.temporary.days = 7
+    store.save()
+    let reopened = Store(file: file, binary: nil)
+    #expect(reopened.groupedChats[old.directory]?.first?.id == old.id)
+    #expect(reopened.groupedChats[nil]?.first?.id == temporary.id)
+    reopened.setPinned(false, for: old.id)
+    #expect(reopened.groupedChats[old.directory]?.first?.id == recent.id)
+    reopened.setPinned(false, for: temporary.id)
+    #expect(reopened.groupedChats[nil]?.map(\.id) == [other.id])
+    reopened.setArchived(true, for: recent.id)
+    #expect(reopened.chats.first?.pinnedAt == nil)
 }

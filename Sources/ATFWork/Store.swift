@@ -52,6 +52,9 @@ struct Chat: Identifiable, Codable {
     var archived: Bool?
     var temporary: Bool?
     var updatedAt: Date?
+    var lastInteractionAt: Date?
+    var pinnedAt: Date?
+    var sortDate: Date { lastInteractionAt ?? updatedAt ?? .distantPast }
     var isTemporary: Bool { temporary == true }
     var thread: String?
     var usage: SessionUsage?
@@ -109,6 +112,11 @@ private struct Archive: Codable {
     var filter: ChatFilter?
     var chats: [Chat]
     var projects: [String]
+
+    func write(to file: URL) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(self).write(to: file, options: .atomic)
+    }
 }
 
 @MainActor @Observable
@@ -198,6 +206,7 @@ final class Store {
             if running[chat.id] != nil { return true }
             let filter = chat.isTemporary ? filters.temporary : filters.projects
             if !filter.includeArchived && chat.archived == true { return false }
+            if chat.pinnedAt != nil { return true }
             guard let cutoff = chat.isTemporary ? temporaryCutoff : projectCutoff else { return true }
             return (chat.updatedAt ?? .distantPast) >= cutoff
         }
@@ -212,11 +221,18 @@ final class Store {
     }
 
     private func mostRecent(_ list: [Chat]) -> UUID? {
-        list.max { ($0.updatedAt ?? .distantPast) < ($1.updatedAt ?? .distantPast) }?.id
+        list.max { $0.sortDate < $1.sortDate }?.id
     }
 
     var groupedChats: [String?: [Chat]] {
-        let recent = visibleChats.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+        let recent = visibleChats.sorted { lhs, rhs in
+            switch (lhs.pinnedAt, rhs.pinnedAt) {
+            case let (left?, right?): return left > right
+            case (_?, nil): return true
+            case (nil, _?): return false
+            case (nil, nil): return lhs.sortDate > rhs.sortDate
+            }
+        }
         return Dictionary(grouping: recent) { $0.isTemporary ? nil : $0.project }
     }
 
@@ -369,7 +385,9 @@ final class Store {
     private let file: URL
     private var codexHome: URL { file.deletingLastPathComponent().appending(path: "Codex") }
     private var canWrite = true
-    private var pendingSave: Task<Void, Never>?
+    // Submit snapshots in main-actor order, including synchronous saves on exit.
+    private let writer = DispatchQueue(label: "ATFWork.archive", qos: .utility)
+    @ObservationIgnored private var pendingSave: Task<Void, Never>?
     private let binary: String?
 
     init(file: URL = Edition.directory.appending(path: "chats.json"),
@@ -396,6 +414,10 @@ final class Store {
                 canWrite = false
                 issue = "无法读取 \(file.path)，已暂停保存以保护历史记录。\n\(error.localizedDescription)"
             }
+        }
+        // Freeze legacy ordering before any background message changes updatedAt.
+        for i in chats.indices where chats[i].lastInteractionAt == nil {
+            chats[i].lastInteractionAt = chats[i].sortDate
         }
         selected = mostRecent(visibleChats)
     }
@@ -429,10 +451,21 @@ final class Store {
         }
     }
 
+    func setPinned(_ pinned: Bool, for id: UUID) {
+        guard let i = chats.firstIndex(where: { $0.id == id }),
+              chats[i].archived != true, (chats[i].pinnedAt != nil) != pinned else { return }
+        var updated = chats
+        updated[i].pinnedAt = pinned ? Date() : nil
+        guard persist(updated) else { return }
+        chats = updated
+        reconcileSelection()
+    }
+
     func setArchived(_ archived: Bool, for id: UUID) {
         guard running[id] == nil, let i = chats.firstIndex(where: { $0.id == id }) else { return }
         var updated = chats
         updated[i].archived = archived
+        if archived { updated[i].pinnedAt = nil }
         guard persist(updated) else { return }
         chats = updated
         reconcileSelection()
@@ -465,9 +498,8 @@ final class Store {
     private func persist(_ snapshot: [Chat]) -> Bool {
         guard canWrite else { return false }
         do {
-            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
             let archive = Archive(filters: filters, chats: snapshot, projects: projects)
-            try JSONEncoder().encode(archive).write(to: file, options: .atomic)
+            try writer.sync { try archive.write(to: file) }
             pendingSave?.cancel()
             return true
         } catch {
@@ -495,7 +527,17 @@ final class Store {
         pendingSave?.cancel()
         pendingSave = Task {
             try? await Task.sleep(for: .milliseconds(350))
-            if !Task.isCancelled { save() }
+            guard !Task.isCancelled, canWrite else { return }
+            let archive = Archive(filters: filters, chats: chats, projects: projects)
+            do {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    writer.async { [file] in
+                        continuation.resume(with: Result { try archive.write(to: file) })
+                    }
+                }
+            } catch {
+                if !Task.isCancelled { issue = "保存失败：\(error.localizedDescription)" }
+            }
         }
     }
 
@@ -542,6 +584,8 @@ final class Store {
     }
 
     private func insert(_ chat: Chat) {
+        var chat = chat
+        chat.lastInteractionAt = chat.updatedAt
         chats.insert(chat, at: 0)
         selected = chat.id
         save()
@@ -577,8 +621,11 @@ final class Store {
     }
 
     func insertQueued(_ id: UUID, _ messageID: UUID) {
-        guard let message = chats.first(where: { $0.id == id })?.queued?.first(where: { $0.id == messageID }) else { return }
-        _ = startInsertion(id, message)
+        guard let i = chats.firstIndex(where: { $0.id == id }),
+              let message = chats[i].queued?.first(where: { $0.id == messageID }),
+              startInsertion(id, message) else { return }
+        chats[i].lastInteractionAt = Date()
+        save()
     }
 
     private func startInsertion(_ id: UUID, _ message: Message) -> Bool {
@@ -622,6 +669,7 @@ final class Store {
         if running[id] != nil {
             var queue = chats[i].queued ?? []
             if insert { queue.insert(message, at: 0) } else { queue.append(message) }
+            chats[i].lastInteractionAt = message.timestamp
             chats[i].queued = queue
             chats[i].draft = ""
             chats[i].draftImages = nil
@@ -636,6 +684,7 @@ final class Store {
         if fromQueue {
             chats[i].queued?.removeFirst()
         } else {
+            chats[i].lastInteractionAt = message.timestamp
             if chats[i].queued?.isEmpty == false { paused.insert(id) }
             chats[i].draft = ""
             chats[i].draftImages = nil

@@ -5,7 +5,6 @@ struct MermaidBlock: View {
     let code: String
     @Environment(\.colorScheme) private var scheme
     @State private var showSource = false
-    @State private var height: CGFloat?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -16,24 +15,73 @@ struct MermaidBlock: View {
                     .buttonStyle(.link)
                 CopyButton(text: code)
             }
-            if !showSource {
-                DiagramView(code: code, dark: scheme == .dark, height: $height)
-                    .id(scheme)
-                    .frame(height: min(height ?? 48, 560))
-                    .overlay {
-                        if height == nil { ProgressView().controlSize(.small) }
-                    }
-                if height == 0 {
-                    Text("图表渲染失败，请检查 Mermaid 语法。").foregroundStyle(.secondary)
-                }
-            }
-            if showSource || height == 0 {
-                ScrollView(.horizontal) {
-                    Text(verbatim: code).font(.system(.body, design: .monospaced))
-                }
+            if showSource {
+                DiagramSource(code: code)
+            } else {
+                DiagramPreview(code: code, dark: scheme == .dark)
+                    .id([code, scheme == .dark ? "dark" : "light"])
             }
         }
         .padding(12).background(.quinary, in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private struct DiagramSource: View {
+    let code: String
+    var body: some View {
+        ScrollView(.horizontal) {
+            Text(verbatim: code).font(.system(.body, design: .monospaced))
+        }
+    }
+}
+
+private struct DiagramPreview: View {
+    let code: String
+    let dark: Bool
+    @State private var image: NSImage?
+    @State private var height: CGFloat?
+    private static let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.totalCostLimit = 64 * 1024 * 1024
+        return cache
+    }()
+
+    init(code: String, dark: Bool) {
+        self.code = code
+        self.dark = dark
+        _image = State(initialValue: Self.cache.object(forKey: Self.key(code, dark)))
+    }
+
+    private static func key(_ code: String, _ dark: Bool) -> NSString {
+        ((dark ? "dark:" : "light:") + code) as NSString
+    }
+
+    var body: some View {
+        if let image {
+            let diagram = Image(nsImage: image).resizable().scaledToFit().accessibilityLabel(code)
+            if image.size.height > 560 {
+                ScrollView(.vertical) { diagram }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: 560)
+            } else {
+                diagram
+            }
+        } else if height == 0 {
+            Text("图表渲染失败，请检查 Mermaid 语法。").foregroundStyle(.secondary)
+            DiagramSource(code: code)
+        } else {
+            DiagramView(code: code, dark: dark, height: $height) { snapshot in
+                Self.cache.setObject(snapshot, forKey: Self.key(code, dark),
+                                     cost: Int(snapshot.size.width * snapshot.size.height * 16))
+                image = snapshot
+            }
+            .frame(height: (height ?? 0) > 2400 ? 560 : height ?? 48)
+            .frame(height: min(height ?? 48, 560), alignment: .top)
+            .clipped()
+            .overlay {
+                if height == nil { ProgressView().controlSize(.small) }
+            }
+        }
     }
 }
 
@@ -41,6 +89,13 @@ private struct DiagramView: NSViewRepresentable {
     let code: String
     let dark: Bool
     @Binding var height: CGFloat?
+    let onSnapshot: (NSImage) -> Void
+
+    static func dismantleNSView(_ web: WKWebView, coordinator: Coordinator) {
+        web.configuration.userContentController.removeScriptMessageHandler(forName: "size")
+        web.navigationDelegate = nil
+        web.stopLoading()
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -48,7 +103,10 @@ private struct DiagramView: NSViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         config.userContentController.add(context.coordinator, name: "size")
-        let web = WKWebView(frame: .zero, configuration: config)
+        let web = SnapshotWebView(frame: .zero, configuration: config)
+        web.onLayout = { [weak coordinator = context.coordinator] web in
+            coordinator?.capture(web)
+        }
         web.navigationDelegate = context.coordinator
         web.setValue(false, forKey: "drawsBackground")
         if let url = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Mermaid") {
@@ -66,8 +124,18 @@ private struct DiagramView: NSViewRepresentable {
         coordinator.render(web)
     }
 
+    private final class SnapshotWebView: WKWebView {
+        var onLayout: ((WKWebView) -> Void)?
+
+        override func layout() {
+            super.layout()
+            onLayout?(self)
+        }
+    }
+
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var view: DiagramView
+        private var capturing = false
         private var ready = false
         private var revision = 0
 
@@ -105,7 +173,25 @@ private struct DiagramView: NSViewRepresentable {
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let size = message.body as? [Int], size.count == 2, size[0] == revision else { return }
-            view.height = CGFloat(size[1])
+            let height = CGFloat(size[1])
+            view.height = height
+            if let web = message.webView { web.needsLayout = true }
+        }
+
+        func capture(_ web: WKWebView) {
+            // Keep oversized diagrams live and scrollable rather than allocating a huge bitmap.
+            guard !capturing, let height = view.height, height > 0, height <= 2400,
+                  web.bounds.height >= height,
+                  web.bounds.width > 0 else { return }
+            capturing = true
+            let config = WKSnapshotConfiguration()
+            config.rect = CGRect(x: 0, y: 0, width: web.bounds.width, height: height)
+            let current = revision
+            web.takeSnapshot(with: config) { [weak self] image, _ in
+                guard let self, revision == current else { return }
+                capturing = false
+                if let image, view.height == height { view.onSnapshot(image) }
+            }
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { view.height = 0 }

@@ -419,6 +419,11 @@ struct Sidebar: View {
             let last = chat.id == chats.last?.id
             let inset = chat.isTemporary ? 0 : projectInset
             HStack(spacing: 6) {
+                if chat.pinnedAt != nil {
+                    Image(systemName: "pin.fill")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .accessibilityLabel("已置顶")
+                }
                 if chat.worktreeSource != nil {
                     Image(systemName: "arrow.triangle.branch").foregroundStyle(.secondary)
                         .help("Git 工作树 " + chat.directory)
@@ -460,6 +465,11 @@ struct Sidebar: View {
             .tag(chat.id)
             .help(chat.title)
             .contextMenu {
+                Button(chat.pinnedAt == nil ? "置顶会话" : "取消置顶",
+                       systemImage: chat.pinnedAt == nil ? "pin" : "pin.slash") {
+                    store.setPinned(chat.pinnedAt == nil, for: chat.id)
+                }
+                .disabled(chat.archived == true)
                 Button("重命名…", systemImage: "pencil") {
                     titleDraft = chat.title
                     renaming = chat
@@ -923,6 +933,34 @@ struct Conversation: View {
     @Binding var chat: Chat
     let store: Store
     var busy: Bool { store.running[chat.id] != nil }
+    private struct TranscriptRow: Identifiable {
+        struct ID: Hashable {
+            let message: UUID
+            let offset: Int
+        }
+        let block: TranscriptBlock
+        let section: Range<Int>?
+        var id: ID { ID(message: block.id, offset: section?.lowerBound ?? 0) }
+        var continuation: Bool { (section?.lowerBound ?? 0) > 0 }
+    }
+
+    // Use one lazy stack so message and Markdown sections share a scroll position.
+    private var transcriptRows: [TranscriptRow] {
+        let streaming = store.progress[chat.id]?.streamingReplies
+        let directory = chat.directory
+        return TranscriptBlock.group(chat.messages).flatMap { block -> [TranscriptRow] in
+            let message = block.first
+            if message.kind == .assistant, streaming?.contains(message.id) != true,
+               message.text.utf8.count > 2048 {
+                let sections = MarkdownView(message.replyText, directory: directory).sections
+                if sections.count > 3 {
+                    return sections.map { TranscriptRow(block: block, section: $0) }
+                }
+            }
+            return [TranscriptRow(block: block, section: nil)]
+        }
+    }
+
     private struct Layout: Equatable {
         let content: CGSize
         let viewport: CGSize
@@ -946,21 +984,25 @@ struct Conversation: View {
             } else {
                 ScrollViewReader { reader in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 20) {
-                            ForEach(TranscriptBlock.group(chat.messages)) { block in
-                                if block.first.kind == .activity {
-                                    ToolGroup(block: block, active: busy && block.items.last?.id == chat.messages.last?.id)
-                                } else {
-                                    MessageRow(message: block.first, directory: chat.directory,
-                                               streaming: store.progress[chat.id]?.streamingReplies.contains(block.first.id) == true)
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(transcriptRows) { row in
+                                let block = row.block
+                                VStack(alignment: .leading, spacing: 0) {
+                                    if block.first.kind == .activity {
+                                        ToolGroup(block: block, active: busy && block.items.last?.id == chat.messages.last?.id)
+                                    } else {
+                                        MessageRow(message: block.first, directory: chat.directory, section: row.section,
+                                                   streaming: store.progress[chat.id]?.streamingReplies.contains(block.first.id) == true)
+                                    }
                                 }
+                                .padding(.top, row.continuation ? 7 : 20)
                             }
                             if busy, let progress = store.progress[chat.id] {
-                                TurnStatus(progress: progress, waiting: store.approvals[chat.id]?.first != nil)
+                                TurnStatus(progress: progress, waiting: store.approvals[chat.id]?.first != nil).padding(.top, 20)
                             }
+                            Color.clear.frame(height: 26).id("bottom")
                         }
-                        .frame(maxWidth: 800).padding(26).frame(maxWidth: .infinity)
-                        .overlay(alignment: .bottom) { Color.clear.frame(height: 1).id("bottom") }
+                        .frame(maxWidth: 800).padding(.horizontal, 26).padding(.top, 6).frame(maxWidth: .infinity)
                         .onGeometryChange(for: Layout?.self) { proxy in
                             proxy.bounds(of: .scrollView).map {
                                 Layout(content: proxy.size, viewport: $0.size, nearBottom: proxy.size.height - $0.maxY <= 48)
@@ -1062,12 +1104,13 @@ struct MessageTime: View {
 private struct ReplyMarkdown: View {
     let text: String
     let directory: String
+    let section: Range<Int>?
     let streaming: Bool
     @State private var displayed: String?
     @State private var pending: String?
 
     var body: some View {
-        MarkdownView(streaming ? displayed ?? text : text, directory: directory, streaming: streaming)
+        MarkdownView(streaming ? displayed ?? text : text, directory: directory, streaming: streaming, section: section)
             .equatable()
             .onChange(of: text) {
                 if streaming { pending = text }
@@ -1093,11 +1136,12 @@ private struct ReplyMarkdown: View {
 struct MessageRow: View {
     let message: Message
     let directory: String
+    let section: Range<Int>?
     let streaming: Bool
     @State private var hovering = false
     var body: some View {
         VStack(alignment: message.kind == .user ? .trailing : .leading, spacing: 7) {
-            if message.kind != .user { MessageTime(message: message) }
+            if message.kind != .user && (section?.lowerBound ?? 0) == 0 { MessageTime(message: message) }
             switch message.kind {
             case .user:
                 VStack(alignment: .leading, spacing: 7) {
@@ -1110,7 +1154,7 @@ struct MessageRow: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
             case .assistant:
                 let reply = message.replyText
-                ReplyMarkdown(text: reply, directory: directory, streaming: streaming)
+                ReplyMarkdown(text: reply, directory: directory, section: section, streaming: streaming)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.trailing, 22)
