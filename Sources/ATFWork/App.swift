@@ -17,6 +17,7 @@ struct ATFWorkApp: App {
                 }
                 .task(id: store.modelDirectory) { await store.loadModels() }
                 .task { await store.refreshQuota() }
+                .task { await store.monitorDirectories() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
                     for id in Array(store.running.keys) { store.stop(id) }
                     store.save()
@@ -138,6 +139,7 @@ struct Sidebar: View {
     @State private var renaming: Chat?
     @State private var titleDraft = ""
     @State private var deleting: Chat?
+    @State private var projectAction: (path: String, delete: Bool)?
     @State private var hoveredSection: String?
 
     private func filterMenu(_ binding: Binding<ChatFilter>, title: String, summary: String) -> some View {
@@ -254,6 +256,18 @@ struct Sidebar: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             store.refreshDay()
         }
+        .alert(projectAction?.delete == true ? "删除项目记录？" : "移除项目？", isPresented: Binding(
+            get: { projectAction != nil }, set: { if !$0 { projectAction = nil } }
+        ), presenting: projectAction) { action in
+            Button(action.delete ? "删除项目记录" : "移除项目", role: .destructive) {
+                store.removeProject(action.path, deleteRecords: action.delete)
+            }
+            Button("取消", role: .cancel) {}
+        } message: { action in
+            Text(action.path + "\n\n" + (action.delete
+                ? "将永久删除 ATFWork 中该项目的全部会话（含归档）、草稿、排队消息和未被其他会话使用的图片。保留项目文件、工作树和 Codex 底层会话记录。"
+                : "从侧栏和目录列表隐藏项目，保留文件和会话。通过「其他目录…」重新选择此目录即可恢复。"))
+        }
         .alert("重命名会话", isPresented: Binding(
             get: { renaming != nil }, set: { if !$0 { renaming = nil } }
         ), presenting: renaming) { chat in
@@ -340,14 +354,18 @@ struct Sidebar: View {
     }
 
     private func groupLabel(_ title: String, directory: String) -> some View {
+        let missing = store.missingDirectories.contains(directory)
         let hint = "在此项目中新建会话"
         return HStack(spacing: 4) {
             Label {
                 Text(title).font(.system(size: 13, weight: .medium))
             } icon: {
-                Image(systemName: "folder").foregroundStyle(.secondary)
+                Image(systemName: missing ? "exclamationmark.triangle.fill" : "folder")
+                    .foregroundStyle(missing ? Color.orange : Color.secondary)
             }
-            .lineLimit(1).truncationMode(.middle).help(directory)
+            .foregroundStyle(missing ? Color.secondary : Color.primary)
+            .lineLimit(1).truncationMode(.middle)
+            .help(missing ? "目录不可用，右键可重新定位或移除项目\n" + directory : directory)
             Spacer(minLength: 0)
             Button { store.begin(in: directory) } label: {
                 Image(systemName: "plus")
@@ -357,6 +375,7 @@ struct Sidebar: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
+            .disabled(missing)
             .accessibilityLabel(hint)
             .help(hint)
             .hoverBackground(0)
@@ -370,12 +389,19 @@ struct Sidebar: View {
         return groupLabel(duplicate ? path : url.lastPathComponent, directory: path)
         .contextMenu {
             Button("在此项目中新建会话") { store.begin(in: path) }
+                .disabled(store.missingDirectories.contains(path))
             if let i = store.projects.firstIndex(of: path) {
                 Button("上移项目") { store.moveProjects(from: IndexSet(integer: i), to: i - 1) }
                     .disabled(i == 0)
                 Button("下移项目") { store.moveProjects(from: IndexSet(integer: i), to: i + 2) }
                     .disabled(i == store.projects.count - 1)
             }
+            Divider()
+            Group {
+                Button("重新定位目录…") { store.chooseProjectLocation(path) }
+                Button("移除项目…") { projectAction = (path, false) }
+                Button("删除项目记录…", role: .destructive) { projectAction = (path, true) }
+            }.disabled(store.projectBusy(path))
         }
     }
 
@@ -730,8 +756,9 @@ struct NewConversation: View {
                             store.begin(in: path)
                         } label: {
                             Label((path as NSString).abbreviatingWithTildeInPath,
-                                  systemImage: store.pending.directory == path ? "checkmark" : "folder")
-                        }
+                                  systemImage: store.missingDirectories.contains(path) ? "exclamationmark.triangle" :
+                                    (store.pending.directory == path ? "checkmark" : "folder"))
+                        }.disabled(store.missingDirectories.contains(path))
                     }
                 }
                 Divider()
@@ -747,7 +774,10 @@ struct NewConversation: View {
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 .help(store.pending.directory ?? "独立会话的工作目录会保存在应用数据目录中。")
                 .padding(.horizontal, 24).padding(.vertical, 10)
-            if store.pending.directory != nil {
+            if let path = store.pending.directory, store.missingDirectories.contains(path) {
+                Label("目录不可用，请恢复或重新选择目录", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+            } else if store.pending.directory != nil {
                 VStack(spacing: 6) {
                     if store.creatingWorktree {
                         ProgressView("正在创建 Git 工作树…").controlSize(.small)
@@ -809,7 +839,8 @@ struct MessageInput: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-        let shortcut: (() -> Void)? = busy ? { insertImmediately() } : nil
+        let unavailable = directory.map(store.missingDirectories.contains) ?? false
+        let shortcut: (() -> Void)? = busy && !unavailable ? { insertImmediately() } : nil
         let empty = images?.isEmpty != false && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         VStack(alignment: .leading, spacing: 6) {
             Thumbnails(images: images ?? []) { image in
@@ -842,7 +873,7 @@ struct MessageInput: View {
                 }
                 .frame(minHeight: 44, alignment: .top)
             }
-            if busy, let chatID, !empty {
+            if busy, let chatID, !empty, !unavailable {
                 HStack {
                     Spacer()
                     Button("立即插入 ⌘↩", action: insertImmediately)
@@ -874,7 +905,7 @@ struct MessageInput: View {
                         .foregroundStyle(.white).frame(width: 29, height: 29)
                         .background(Color.blue, in: Circle())
                 }
-                .disabled(!busy && images?.isEmpty != false && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(!busy && (unavailable || empty))
                 .hoverBackground(2).help(busy ? "停止" : "Return 发送，Shift Return 换行")
             }
             .buttonStyle(.plain)
@@ -1104,12 +1135,23 @@ struct Conversation: View {
                     .id(request.id)
                     .frame(maxWidth: 800).padding(.horizontal, 24)
             }
+            if !chat.isTemporary && store.missingDirectories.contains(chat.directory) {
+                HStack {
+                    Label(chat.worktreeSource == nil ? "项目目录不可用" : "工作树不可用，请恢复原目录",
+                          systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange).help(chat.directory)
+                    if chat.worktreeSource == nil {
+                        Button("重新定位目录…") { store.chooseProjectLocation(chat.project) }
+                            .disabled(store.projectBusy(chat.project))
+                    }
+                }.padding(.vertical, 6)
+            }
             if let queue = chat.queued, !queue.isEmpty {
                 VStack(spacing: 5) {
                     HStack {
                         Text("待发送 · \(queue.count)").foregroundStyle(.secondary)
                         Spacer()
-                        if !busy { Button("继续发送") { store.resumeQueue(chat.id) } }
+                        if !busy && !store.missingDirectories.contains(chat.directory) { Button("继续发送") { store.resumeQueue(chat.id) } }
                     }
                     ScrollView {
                         VStack(spacing: 4) {
@@ -1125,7 +1167,7 @@ struct Conversation: View {
                                     } else if busy {
                                         Button("立即插入") { store.insertQueued(chat.id, message.id) }
                                             .controlSize(.small)
-                                            .disabled(!store.canInsert(chat.id))
+                                            .disabled(!store.canInsert(chat.id) || store.missingDirectories.contains(chat.directory))
                                     }
                                     Button { store.removeQueued(chat.id, message) } label: {
                                         Image(systemName: "xmark.circle")

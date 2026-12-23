@@ -276,7 +276,8 @@ import AppKit
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: root) }
     let file = root.appending(path: "chats.json")
-    let a = "/Users/example/one/project", b = "/Users/example/two/project"
+    let a = root.appending(path: "one/project").path, b = root.appending(path: "two/project").path
+    try FileManager.default.createDirectory(atPath: a, withIntermediateDirectories: true)
     let legacy = [Chat(directory: a), Chat(directory: b), Chat(directory: a)]
     try JSONEncoder().encode(legacy).write(to: file)
     let store = Store(file: file)
@@ -666,6 +667,7 @@ func macPasteboard() throws {
     let cutoff = try #require(Calendar.current.date(byAdding: .day, value: -6, to: start))
     let old = Chat(directory: "/tmp/old", temporary: true, updatedAt: cutoff.addingTimeInterval(-1))
     let project = Chat(directory: "/project", updatedAt: cutoff)
+    store.create(project.directory)
     store.chats = [old, project]
     store.selected = old.id
     store.filters.temporary.days = 7
@@ -835,6 +837,7 @@ func macPasteboard() throws {
     let recent = Chat(directory: "/project", updatedAt: Date())
     let temporary = Chat(directory: "/tmp/old", temporary: true, updatedAt: .distantPast)
     let other = Chat(directory: "/tmp/new", temporary: true, updatedAt: Date())
+    store.create(old.directory)
     store.chats = [recent, old, other, temporary]
     store.setPinned(true, for: recent.id)
     store.setPinned(true, for: old.id)
@@ -851,4 +854,46 @@ func macPasteboard() throws {
     #expect(reopened.groupedChats[nil]?.map(\.id) == [other.id])
     reopened.setArchived(true, for: recent.id)
     #expect(reopened.chats.first?.pinnedAt == nil)
+}
+
+@MainActor @Test func projectLifecyclePreservesFilesAndUnsentMessages() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    let file = root.appending(path: "chats.json")
+    let original = root.appending(path: "original")
+    let moved = root.appending(path: "moved")
+    try fm.createDirectory(at: original, withIntermediateDirectories: true)
+    let store = Store(file: file, binary: nil)
+    store.create(original.path, worktree: root.path)
+    store.chats[0].archived = true
+    store.create(original.path, text: "草稿")
+    let id = try #require(store.selected)
+    store.chats[0].queued = [Message(kind: .user, text: "排队")]
+    store.running[id] = Task {}
+    store.removeProject(original.path, deleteRecords: true)
+    #expect(store.projects == [original.path])
+    store.running[id] = nil
+    store.removeProject(original.path, deleteRecords: false)
+    let restored = Store(file: file, binary: nil)
+    #expect(restored.selected == nil)
+    #expect(restored.groupedChats.isEmpty)
+    restored.begin(in: original.path)
+    #expect(restored.groupedChats[original.path]?.first?.id == id)
+    try fm.moveItem(at: original, to: moved)
+    restored.send(id)
+    restored.resumeQueue(id)
+    #expect(restored.chats[0].draft == "草稿")
+    #expect(restored.chats[0].queued?.first?.text == "排队")
+    #expect(restored.chats[0].messages.isEmpty)
+    restored.relocateProject(original.path, to: moved.path)
+    #expect(restored.pending.directory == moved.path)
+    #expect(restored.chats[0].directory == moved.path)
+    #expect(restored.chats[1].worktreeSource == moved.path)
+    #expect(restored.chats[1].directory == root.path)
+    restored.removeProject(moved.path, deleteRecords: true)
+    let deleted = Store(file: file, binary: nil)
+    #expect(deleted.chats.isEmpty)
+    #expect(deleted.projects.isEmpty)
+    #expect(fm.fileExists(atPath: moved.path))
 }

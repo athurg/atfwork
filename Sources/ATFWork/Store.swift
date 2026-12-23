@@ -130,6 +130,12 @@ final class Store {
 
     func begin(in directory: String? = nil) {
         guard !creatingWorktree else { selected = nil; return }
+        if let directory, !projects.contains(directory),
+           chats.contains(where: { !$0.isTemporary && $0.project == directory }) {
+            let restored = projects + [directory]
+            guard persist(chats, projectList: restored) else { return }
+            projects = restored
+        }
         pending.useWorktree = false
         pending.directory = directory
         selected = nil
@@ -140,8 +146,7 @@ final class Store {
         guard !creatingWorktree, selected == nil, draft.images?.isEmpty == false || !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let options = draft.options ?? newChatOptions
         if let directory = draft.directory {
-            var folder: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: directory, isDirectory: &folder), folder.boolValue else {
+            guard Self.directoryAvailable(directory) else {
                 issue = "无法访问目录，请重新选择。\n" + directory
                 return
             }
@@ -202,8 +207,10 @@ final class Store {
     private var visibleChats: [Chat] {
         let temporaryCutoff = filters.temporary.cutoff(at: today)
         let projectCutoff = filters.projects.cutoff(at: today)
+        let listed = Set(projects)
         return chats.filter { chat in
             if running[chat.id] != nil { return true }
+            guard chat.isTemporary || listed.contains(chat.project) else { return false }
             let filter = chat.isTemporary ? filters.temporary : filters.projects
             if !filter.includeArchived && chat.archived == true { return false }
             if chat.pinnedAt != nil { return true }
@@ -234,6 +241,86 @@ final class Store {
             }
         }
         return Dictionary(grouping: recent) { $0.isTemporary ? nil : $0.project }
+    }
+
+    private(set) var missingDirectories = Set<String>()
+
+    nonisolated static func directoryAvailable(_ path: String) -> Bool {
+        var folder: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path, isDirectory: &folder) && folder.boolValue
+            && FileManager.default.isExecutableFile(atPath: path)
+    }
+
+    func monitorDirectories() async {
+        while !Task.isCancelled {
+            var paths = Set(projects)
+            if let directory = pending.directory { paths.insert(directory) }
+            if let chat = chats.first(where: { $0.id == selected }), !chat.isTemporary {
+                paths.insert(chat.directory)
+            }
+            let missing = await Task.detached(priority: .utility) { [paths] in
+                paths.filter { !Store.directoryAvailable($0) }
+            }.value
+            guard !Task.isCancelled else { return }
+            if missing != missingDirectories { missingDirectories = missing }
+            try? await Task.sleep(for: .seconds(3))
+        }
+    }
+
+    private func validateDirectory(_ chat: Chat) -> Bool {
+        guard !chat.isTemporary else { return true }
+        guard Self.directoryAvailable(chat.directory) else {
+            missingDirectories.insert(chat.directory)
+            issue = (chat.worktreeSource == nil ? "工作目录不可用，请恢复目录或重新定位项目。" : "工作树不可用，请恢复原目录。") + "\n" + chat.directory
+            return false
+        }
+        return true
+    }
+
+    func projectBusy(_ path: String) -> Bool {
+        (creatingWorktree && pending.directory == path) ||
+            chats.contains { !$0.isTemporary && $0.project == path && running[$0.id] != nil }
+    }
+
+    func removeProject(_ path: String, deleteRecords: Bool) {
+        guard projects.contains(path), !projectBusy(path) else { return }
+        let remaining = projects.filter { $0 != path }
+        let affected = chats.filter { !$0.isTemporary && $0.project == path }
+        let updated = deleteRecords ? chats.filter { $0.isTemporary || $0.project != path } : chats
+        guard persist(updated, projectList: remaining) else { return }
+        projects = remaining
+        chats = updated
+        if pending.directory == path {
+            pending.directory = nil
+            pending.useWorktree = false
+        }
+        for chat in affected {
+            if deleteRecords { cleanupDeletedChat(chat) }
+            else { clearGrants(chat.id) }
+        }
+        reconcileSelection()
+    }
+
+    func relocateProject(_ path: String, to destination: String) {
+        guard let index = projects.firstIndex(of: path), !projectBusy(path), path != destination else { return }
+        guard Self.directoryAvailable(destination) else { issue = "无法访问所选目录。"; return }
+        guard !projects.contains(destination),
+              !chats.contains(where: { !$0.isTemporary && $0.project == destination }) else {
+            issue = "该目录已有项目记录，请选择其他目录。"
+            return
+        }
+        var moved = projects
+        moved[index] = destination
+        var updated = chats
+        for i in updated.indices where !updated[i].isTemporary && updated[i].project == path {
+            if updated[i].worktreeSource != nil { updated[i].worktreeSource = destination }
+            else { updated[i].directory = destination }
+        }
+        guard persist(updated, projectList: moved) else { return }
+        for chat in chats where !chat.isTemporary && chat.project == path { clearGrants(chat.id) }
+        projects = moved
+        chats = updated
+        if pending.directory == path { pending.directory = destination }
     }
 
     func moveProjects(from offsets: IndexSet, to destination: Int) {
@@ -289,9 +376,10 @@ final class Store {
     var defaultModelID: String? { configuredModel ?? models.first(where: { $0.isDefault })?.model }
     var modelDirectory: String {
         if let selected, let chat = chats.first(where: { $0.id == selected }) {
-            return chat.isTemporary ? NSHomeDirectory() : chat.directory
+            return chat.isTemporary || missingDirectories.contains(chat.directory) ? NSHomeDirectory() : chat.directory
         }
-        return pending.directory ?? NSHomeDirectory()
+        guard let path = pending.directory, !missingDirectories.contains(path) else { return NSHomeDirectory() }
+        return path
     }
 
     func loadModels() async {
@@ -477,10 +565,16 @@ final class Store {
         let removed = updated.remove(at: i)
         guard persist(updated) else { return }
         chats = updated
+        cleanupDeletedChat(removed)
+        reconcileSelection()
+    }
+
+    private func cleanupDeletedChat(_ removed: Chat) {
+        let id = removed.id
+        paused.remove(id)
         clearGrants(id)
         approvals[id] = nil
         if missingTemporary == id { missingTemporary = nil }
-        reconcileSelection()
         for image in (removed.draftImages ?? []) + (removed.messages + (removed.queued ?? [])).flatMap({ $0.images ?? [] }) {
             discardIfUnused(image)
         }
@@ -495,10 +589,10 @@ final class Store {
 
     func save() { _ = persist(chats) }
 
-    private func persist(_ snapshot: [Chat]) -> Bool {
+    private func persist(_ snapshot: [Chat], projectList: [String]? = nil) -> Bool {
         guard canWrite else { return false }
         do {
-            let archive = Archive(filters: filters, chats: snapshot, projects: projects)
+            let archive = Archive(filters: filters, chats: snapshot, projects: projectList ?? projects)
             try writer.sync { try archive.write(to: file) }
             pendingSave?.cancel()
             return true
@@ -591,6 +685,17 @@ final class Store {
         save()
     }
 
+    func chooseProjectLocation(_ path: String) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.prompt = "重新定位"
+        panel.message = "请选择此项目的新位置。普通会话将使用新目录，工作树会话保留原工作目录。不会移动文件。\n" + path
+        if panel.runModal() == .OK, let folder = panel.url {
+            relocateProject(path, to: folder.standardizedFileURL.path)
+        }
+    }
+
     func chooseFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -598,7 +703,7 @@ final class Store {
         panel.canCreateDirectories = true
         panel.prompt = "选择目录"
         panel.message = "选择 Codex 可以读取和修改的工作目录"
-        if panel.runModal() == .OK, let folder = panel.url { begin(in: folder.path) }
+        if panel.runModal() == .OK, let folder = panel.url { begin(in: folder.standardizedFileURL.path) }
     }
 
     func stop(_ id: UUID) {
@@ -623,7 +728,7 @@ final class Store {
     func insertQueued(_ id: UUID, _ messageID: UUID) {
         guard let i = chats.firstIndex(where: { $0.id == id }),
               let message = chats[i].queued?.first(where: { $0.id == messageID }),
-              startInsertion(id, message) else { return }
+              validateDirectory(chats[i]), startInsertion(id, message) else { return }
         chats[i].lastInteractionAt = Date()
         save()
     }
@@ -650,6 +755,7 @@ final class Store {
     func send(_ id: UUID, afterSavingDefaults: Task<Void, Never>? = nil,
               insert: Bool = false, fromQueue: Bool = false) {
         guard let i = chats.firstIndex(where: { $0.id == id }) else { return }
+        guard validateDirectory(chats[i]) else { return }
         let preferences = chats[i].options ?? Options()
         let options = Options(model: preferences.model, effort: preferences.effort,
                               serviceTier: speedTier(for: preferences), automatic: preferences.automatic)
