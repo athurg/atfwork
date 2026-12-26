@@ -1,15 +1,46 @@
 import SwiftUI
 
+// Count overlapping calls once within each category.
+struct PhaseTimer {
+    private var active = Set<String>()
+    private var since: Date?
+    private var total: TimeInterval?
+
+    mutating func change(_ id: String, running: Bool, at now: Date) {
+        if running {
+            if active.isEmpty { since = now }
+            active.insert(id)
+        } else if active.remove(id) != nil, active.isEmpty {
+            total = duration(at: now)
+            since = nil
+        }
+    }
+
+    func duration(at now: Date) -> TimeInterval? {
+        guard let since else { return total }
+        return (total ?? 0) + max(0, now.timeIntervalSince(since))
+    }
+}
+
 struct TurnProgress {
     var streamingReplies = Set<UUID>()
+    private(set) var starts: [String: Date] = [:]
+    private(set) var ends: [String: Date] = [:]
+    private(set) var thinking = PhaseTimer()
+    private(set) var calls = PhaseTimer()
+    var liveActivities = Set<UUID>()
     let started = Date()
+    private var idleSince: Date?
+    var statusStart: Date {
+        active.last.flatMap { starts[$0.id] } ?? idleSince ?? started
+    }
     private var baseline: TokenCounts?
     private(set) var usage: TokenCounts?
     private(set) var context: String?
     private var tools = Set<String>()
     private var active: [(id: String, label: String)] = []
     var toolCount: Int { tools.count }
-    var status: String { active.last?.label ?? "正在思考…" }
+    var status: String { active.last?.label ?? "等待响应…" }
 
     init(baseline: TokenCounts?) { self.baseline = baseline }
 
@@ -33,10 +64,18 @@ struct TurnProgress {
                             totalTokens: total, cacheWriteInputTokens: t.writes - (b?.writes ?? 0))
     }
 
-    mutating func change(_ id: String, label: String?, tool: Bool) {
+    mutating func change(_ id: String, label: String?, tool: Bool, reasoning: Bool = false, at now: Date = Date()) {
+        if label != nil {
+            if starts[id] == nil { starts[id] = now }
+        } else {
+            ends[id] = now
+        }
+        if reasoning { thinking.change(id, running: label != nil, at: now) }
+        if tool { calls.change(id, running: label != nil, at: now) }
         if tool { tools.insert(id) }
         active.removeAll { $0.id == id }
         if let label { active.append((id, label)) }
+        if active.isEmpty { idleSince = now }
     }
 }
 
@@ -46,13 +85,15 @@ struct TurnStatus: View {
 
     var body: some View {
         TimelineView(.periodic(from: progress.started, by: 1)) { clock in
-            let seconds = max(0, Int(clock.date.timeIntervalSince(progress.started)))
-            let elapsed = seconds < 60 ? "\(seconds) 秒" : "\(seconds / 60) 分 \(seconds % 60) 秒"
+            let now = clock.date
+            let elapsed = Message.durationLabel(now.timeIntervalSince(progress.started))
+            let title = Text(waiting ? "等待批准…" : progress.status + " " + Message.durationLabel(now.timeIntervalSince(progress.statusStart)))
+                .monospacedDigit().lineLimit(1).truncationMode(.middle)
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) { title; metrics(elapsed) }.fixedSize()
-                    VStack(alignment: .leading, spacing: 4) { title; metrics(elapsed) }
+                    HStack(spacing: 10) { title; metrics(elapsed, at: now) }.fixedSize()
+                    VStack(alignment: .leading, spacing: 4) { title; metrics(elapsed, at: now) }
                 }
             }
             .foregroundStyle(.secondary)
@@ -60,12 +101,14 @@ struct TurnStatus: View {
         }
     }
 
-    private var title: some View {
-        Text(waiting ? "等待批准…" : progress.status).lineLimit(1).truncationMode(.middle)
-    }
-
-    private func metrics(_ elapsed: String) -> some View {
-        var parts = [elapsed]
+    private func metrics(_ elapsed: String, at now: Date) -> some View {
+        var parts = ["本轮 " + elapsed]
+        if let thinking = progress.thinking.duration(at: now) {
+            parts.append("思考累计 " + Message.durationLabel(thinking))
+        }
+        if let calls = progress.calls.duration(at: now) {
+            parts.append("工具累计 " + Message.durationLabel(calls))
+        }
         if let usage = progress.usage { parts.append("\(UsageFormat.tokens(usage.totalTokens)) Tokens") }
         if progress.toolCount > 0 { parts.append("工具 \(progress.toolCount) 次") }
         if let context = progress.context { parts.append(context) }

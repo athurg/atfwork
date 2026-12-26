@@ -10,6 +10,9 @@ struct Message: Identifiable, Codable {
     var images: [Attachment]?
     var timestamp: Date? = Date()
     var elapsed: TimeInterval?
+    var itemDuration: TimeInterval?
+    var thinkingDuration: TimeInterval?
+    var toolDuration: TimeInterval?
 
     // Hide the metadata line even when a streaming delta splits its opening marker.
     private static let marker = "<!--atf-next:"
@@ -37,9 +40,13 @@ struct Message: Identifiable, Codable {
 
     var elapsedLabel: String? {
         guard let elapsed else { return nil }
-        if elapsed < 1 { return "用时不到 1 秒" }
+        return "用时 " + Self.durationLabel(elapsed)
+    }
+
+    static func durationLabel(_ elapsed: TimeInterval) -> String {
+        if elapsed < 1 { return "不到 1 秒" }
         let seconds = Int(elapsed.rounded())
-        return "用时 " + [(seconds / 3600, "小时"), (seconds / 60 % 60, "分钟"), (seconds % 60, "秒")]
+        return [(seconds / 3600, "小时"), (seconds / 60 % 60, "分钟"), (seconds % 60, "秒")]
             .filter { $0.0 > 0 }.map { "\($0.0) \($0.1)" }.joined(separator: " ")
     }
 }
@@ -66,9 +73,12 @@ struct Chat: Identifiable, Codable {
     var messages: [Message] = [] {
         didSet { updatedAt = Date() }
     }
-    mutating func finishTurn(at end: Date = Date()) {
-        guard let start = messages.last(where: { $0.kind == .user })?.timestamp else { return }
-        messages[messages.count - 1].elapsed = max(0, end.timeIntervalSince(start))
+    mutating func finishTurn(at end: Date = Date(), progress: TurnProgress? = nil) {
+        guard !messages.isEmpty, let start = progress?.started ?? messages.last(where: { $0.kind == .user })?.timestamp else { return }
+        let last = messages.count - 1
+        messages[last].thinkingDuration = progress?.thinking.duration(at: end)
+        messages[last].toolDuration = progress?.calls.duration(at: end)
+        messages[last].elapsed = max(0, end.timeIntervalSince(start))
     }
 
     var folder: String { URL(fileURLWithPath: directory).lastPathComponent }
@@ -711,12 +721,12 @@ final class Store {
               let i = chats.firstIndex(where: { $0.id == id }) else { return }
         approvals[id] = nil
         turnGrants[id] = nil
-        progress[id] = nil
+        let stopped = progress.removeValue(forKey: id)
         targets[id] = nil
         inserting[id] = nil
         task.cancel()
         chats[i].messages.append(Message(kind: .notice, text: "已停止。已执行的操作可能仍然生效。"))
-        chats[i].finishTurn()
+        chats[i].finishTurn(progress: stopped)
         reconcileSelection()
         save()
     }
@@ -817,12 +827,13 @@ final class Store {
                     if let error {
                         paused.insert(id)
                         chats[index].messages.append(Message(kind: .notice, text: "插入失败，消息已保留，队列已暂停。" + error))
-                    } else if let message = chats[index].queued?.remove(at: position) {
+                    } else if var message = chats[index].queued?.remove(at: position) {
+                        message.timestamp = Date()
                         chats[index].messages.append(message)
                     }
                 case .approval(let request): enqueue(id, request)
-                case let .phase(key, label, tool):
-                    progress[id]?.change(key, label: label, tool: tool)
+                case let .phase(key, label, tool, reasoning):
+                    progress[id]?.change(key, label: label, tool: tool, reasoning: reasoning)
                     continue
                 case let .delta(key, text):
                     if let position = items[key] {
@@ -830,7 +841,7 @@ final class Store {
                     } else {
                         progress[id]?.change(key, label: "正在生成回复…", tool: false)
                         items[key] = chats[index].messages.count
-                        let message = Message(kind: .assistant, text: text)
+                        let message = Message(kind: .assistant, text: text, timestamp: progress[id]?.starts[key] ?? Date())
                         progress[id]?.streamingReplies.insert(message.id)
                         chats[index].messages.append(message)
                     }
@@ -853,7 +864,7 @@ final class Store {
                     chats[index].thread = key
                 case .failure(let error):
                     chats[index].messages.append(Message(kind: .notice, text: error))
-                    chats[index].finishTurn()
+                    chats[index].finishTurn(progress: progress[id])
                     if chats[index].draft.isEmpty && chats[index].draftImages?.isEmpty != false {
                         chats[index].draft = prompt
                         chats[index].draftImages = images
@@ -864,7 +875,7 @@ final class Store {
                         let suggestion = chats[index].messages[last].extractSuggestion()
                         chats[index].suggestion = suggestion
                     }
-                    chats[index].finishTurn()
+                    chats[index].finishTurn(progress: progress[id])
                     if firstTurn { generateTitle(for: chats[index], question: prompt) }
                 case .activity, .reply:
                     let key: String
@@ -876,6 +887,12 @@ final class Store {
                         key = k
                         message = Message(kind: .assistant, text: text)
                     } else { continue }
+                    if let start = progress[id]?.starts[key] {
+                        message.timestamp = start
+                        if let end = progress[id]?.ends[key] {
+                            message.itemDuration = max(0, end.timeIntervalSince(start))
+                        }
+                    }
                     if let position = items[key] {
                         message.id = chats[index].messages[position].id
                         message.timestamp = chats[index].messages[position].timestamp
@@ -886,6 +903,13 @@ final class Store {
                     } else {
                         items[key] = chats[index].messages.count
                         chats[index].messages.append(message)
+                    }
+                    if message.kind == .activity, progress[id]?.starts[key] != nil {
+                        if message.itemDuration == nil {
+                            progress[id]?.liveActivities.insert(message.id)
+                        } else {
+                            progress[id]?.liveActivities.remove(message.id)
+                        }
                     }
                     scheduleSave()
                     continue

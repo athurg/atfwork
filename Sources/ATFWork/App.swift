@@ -1089,7 +1089,8 @@ struct Conversation: View {
                                     if pendingHistory.contains(block.first.id) {
                                         ProgressView().controlSize(.small)
                                     } else if block.first.kind == .activity {
-                                        ToolGroup(block: block, active: busy && block.items.last?.id == chat.messages.last?.id)
+                                        ToolGroup(block: block, active: busy && block.items.last?.id == chat.messages.last?.id,
+                                                  liveActivities: store.progress[chat.id]?.liveActivities ?? [])
                                     } else {
                                         MessageRow(message: block.first, directory: chat.directory, section: row.section,
                                                    streaming: store.progress[chat.id]?.streamingReplies.contains(block.first.id) == true)
@@ -1196,19 +1197,31 @@ struct Conversation: View {
 
 struct MessageTime: View {
     let message: Message
+    var running = false
 
     var body: some View {
         if let date = message.timestamp {
             let time = LocalTime(date)
-            HStack(spacing: 7) {
-                Text(Calendar.current.isDateInToday(date) ? time.clock : time.monthDay + " " + time.clock)
-                if let label = message.elapsedLabel {
-                    Text("·")
-                    Text(label)
+            let clock = Calendar.current.isDateInToday(date) ? time.clock : time.monthDay + " " + time.clock
+            let prefix = message.kind == .user ? "发送 " : (running || message.itemDuration != nil) ? "开始 " : ""
+            let item = message.itemDuration.map { (message.kind == .assistant ? "生成 " : "用时 ") + Message.durationLabel($0) }
+            let summary = [
+                message.elapsed.map { "本轮 " + Message.durationLabel($0) },
+                message.thinkingDuration.map { "思考 " + Message.durationLabel($0) },
+                message.toolDuration.map { "工具 " + Message.durationLabel($0) }
+            ].compactMap { $0 }.joined(separator: " · ")
+            VStack(alignment: .leading, spacing: 3) {
+                if running {
+                    TimelineView(.periodic(from: date, by: 1)) { tick in
+                        Text(prefix + clock + " · 进行中 " + Message.durationLabel(tick.date.timeIntervalSince(date)))
+                    }
+                } else {
+                    Text([prefix + clock, item].compactMap { $0 }.joined(separator: " · "))
                 }
+                if !summary.isEmpty { Text(summary) }
             }
             .font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
-            .help(Text(time.full).monospaced())
+            .help(prefix + time.full + (message.itemDuration.map { "\n结束 " + LocalTime(date.addingTimeInterval($0)).full } ?? ""))
         }
     }
 }

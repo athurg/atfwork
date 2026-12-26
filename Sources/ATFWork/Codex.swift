@@ -8,7 +8,7 @@ enum Event: Equatable, Sendable {
     case thread(String), reply(String, String), activity(String, String, String, ToolKind = .tool)
     case quota(Quota?)
     case usage(TokenReport, String, replay: Bool)
-    case phase(String, String?, tool: Bool)
+    case phase(String, String?, tool: Bool, reasoning: Bool = false)
     case delta(String, String)
     case failure(String), complete
     case ready(TurnWriter, String, String), inserted(String?)
@@ -288,8 +288,13 @@ private struct Session {
                     stream.yield(.quota(latestQuota))
                 }
             case "item/started", "item/completed":
-                if let item = p["item"] as? JSON, let event = Event.item(item) {
+                if let item = p["item"] as? JSON {
                     let started = method == "item/started"
+                    if item["type"] as? String == "reasoning", let id = item["id"] as? String {
+                        stream.yield(.phase(id, started ? "正在思考…" : nil, tool: false, reasoning: true))
+                        return false
+                    }
+                    guard let event = Event.item(item) else { return false }
                     switch event {
                     case let .activity(id, name, _, kind):
                         let label: String

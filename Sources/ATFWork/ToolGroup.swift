@@ -6,6 +6,23 @@ struct TranscriptBlock: Identifiable {
     var id: UUID { first.id }
     var commandsOnly: Bool { items.allSatisfy { $0.toolKind == .command } }
 
+    var timing: Message {
+        var result = first
+        let ends = items.compactMap { item -> Date? in
+            guard let start = item.timestamp, let duration = item.itemDuration else { return nil }
+            return start.addingTimeInterval(duration)
+        }
+        if ends.count == items.count, let start = first.timestamp, let end = ends.max() {
+            result.itemDuration = end.timeIntervalSince(start)
+        } else {
+            result.itemDuration = nil
+        }
+        result.elapsed = items.last?.elapsed
+        result.toolDuration = items.last?.toolDuration
+        result.thinkingDuration = items.last?.thinkingDuration
+        return result
+    }
+
     static func group(_ messages: [Message]) -> [Self] {
         var blocks: [Self] = []
         for message in messages {
@@ -46,12 +63,14 @@ private extension ToolKind {
 struct ToolGroup: View {
     let block: TranscriptBlock
     let active: Bool
+    let liveActivities: Set<UUID>
+    private var running: Bool { block.items.contains { liveActivities.contains($0.id) } }
     @State private var expanded: Bool?
-    private var isOpen: Bool { expanded ?? active }
+    private var isOpen: Bool { expanded ?? (active || running) }
 
     var body: some View {
         if block.items.count == 1 {
-            ToolRow(message: block.first)
+            ToolRow(message: block.first, running: running)
         } else {
             VStack(alignment: .leading, spacing: 9) {
                 Button { expanded = !isOpen } label: {
@@ -61,8 +80,8 @@ struct ToolGroup: View {
                         Text(block.commandsOnly ? "执行了 \(block.items.count) 条命令" : "调用了 \(block.items.count) 次工具")
                         Image(systemName: isOpen ? "chevron.down" : "chevron.right")
                             .font(.system(size: 10, weight: .medium))
-                        if !isOpen, let last = block.items.last {
-                            MessageTime(message: last)
+                        if !isOpen {
+                            MessageTime(message: block.timing, running: running)
                         }
                     }
                     .font(.system(size: 14))
@@ -72,7 +91,7 @@ struct ToolGroup: View {
                 .buttonStyle(.plain).hoverBackground()
                 if isOpen {
                     VStack(alignment: .leading, spacing: 8) {
-                        ForEach(block.items) { ToolRow(message: $0) }
+                        ForEach(block.items) { ToolRow(message: $0, running: liveActivities.contains($0.id)) }
                     }
                     .padding(.leading, 16)
                     .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 1) }
@@ -85,6 +104,7 @@ struct ToolGroup: View {
 
 private struct ToolRow: View {
     let message: Message
+    let running: Bool
     @State private var open = false
     @State private var hovered = false
 
@@ -105,7 +125,7 @@ private struct ToolRow: View {
                     Image(systemName: message.toolKind.icon).frame(width: 16)
                     Text(verbatim: title).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 0)
-                    MessageTime(message: message).fixedSize()
+                    MessageTime(message: message, running: running).fixedSize()
                     Image(systemName: open ? "chevron.down" : "chevron.right")
                         .font(.caption2).opacity(hovered || open ? 1 : 0)
                 }
